@@ -1,36 +1,75 @@
 name: Release
 
+# A tag `v<version>`, such as `v0.1.0`, verifies that `backends/lua/Cargo.toml`
+# declares `<version>`, checks byte-for-byte reproducibility of `component.wasm`
+# and `backend.json`, publishes the GitHub Release, and updates the rolling
+# `backends-index` `backends.json` asset for `FLICK_BACKENDS_INDEX` consumers.
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]*"
 
 permissions:
   contents: write
 
+concurrency:
+  group: backends-index
+  cancel-in-progress: false
+
 jobs:
   release:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: Validate version of `backends/lua/Cargo.toml` against tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          manifest="backends/lua/Cargo.toml"
+          declared="$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -1)"
+          if [ "$declared" != "$version" ]; then
+            echo "::error file=$manifest::version $declared, tag $GITHUB_REF_NAME"
+            exit 1
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Verify committed component.wasm and backend.json reproduce byte-for-byte
+          tool: just@1.59.0
+      - name: Verify committed component.wasm, backend.json, and size budget
         run: just check-component
       - name: Publish GitHub Release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
-            gh release create "${GITHUB_REF_NAME}" --generate-notes
-          gh release upload "${GITHUB_REF_NAME}" \
-            backends/lua/package/component.wasm \
-            backends/lua/package/backend.json \
-            --clobber
+          package="backends/lua/package"
+          sha="$(sed -n 's/.*"sha256": "\(.*\)".*/\1/p' "$package/backend.json")"
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" \
+              "$package/component.wasm" \
+              "$package/backend.json" \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              "$package/component.wasm" \
+              "$package/backend.json" \
+              --title "${GITHUB_REF_NAME}" \
+              --notes "sha256 \`$sha\`"
+          fi
+      - name: Update rolling backends-index asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p target/index
+          if gh release view backends-index >/dev/null 2>&1; then
+            gh release download backends-index --pattern backends.json --dir target/index || true
+          else
+            gh release create backends-index --title "Backends index" --latest=false \
+              --notes "Rolling index of released \`flick/lua\` components (\`backends.json\`) for \`FLICK_BACKENDS_INDEX\`."
+          fi
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/component.wasm"
+          node tools/backend-package/release-index.mjs lua "$url" target/index/backends.json
+          gh release upload backends-index target/index/backends.json --clobber

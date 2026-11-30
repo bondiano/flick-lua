@@ -14,7 +14,6 @@ mod partition;
 use std::collections::BTreeSet;
 use std::mem;
 
-use flick_ffi::ffi::observations::CombatPolicy;
 use flick_ir::{Binding, ItemKind, Program};
 
 use super::ast::{Block, Expr, ExprKind, Field, Function, LastKind, Name, Stmt, StmtKind};
@@ -23,7 +22,7 @@ use super::liveness::{
     analyze_function, collect_free_in_expr, collect_free_in_stmt, for_each_child_expr,
 };
 use super::names::{KERNEL, MODULE, NAMESPACE};
-use crate::observations::LuaObservations;
+use crate::observations::{CombatPolicy, LuaObservations};
 use crate::profiles::Dialect;
 
 pub(crate) use partition::partition_module_chunks;

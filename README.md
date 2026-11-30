@@ -37,7 +37,7 @@ environment = "lua/love"
 [build.backend]
 id = "flick/lua"
 version = "0.1.0"
-sha256 = "9bfea316f87a24736dc1fdb76153b71dfd408f066d44b94ba1c3aca58bafd6ea"
+sha256 = "df5f328a67f0a5198f6f6ae007c0aaeeda218cfc7b5d60e6990f9228d5ec8087"
 component = "backends/lua-component.wasm"
 
 [target.lua]
@@ -108,21 +108,23 @@ saved-variables = ["MyAddonDB"]
 flick repl --target lua          # live Lua 5.1 / LuaJIT REPL session
 ```
 
-Inside `flick repl`:
+Inside `flick repl` (and from the CLI):
 
-- `:lua <expr>` — inspect generated Lua code for any Flick expression (`--release` for optimized output).
+- `flick inspect` — inspect generated Lua chunks for the project (`--profile release` for optimized output).
 - `:backend lua` — switch the live session to Lua while replaying session bindings.
-- `:compare <expr>` — evaluate `<expr>` across VM, JS, and Lua side-by-side.
+- `:compare --backends vm,lua <expr>` — evaluate `<expr>` across VM and Lua side-by-side.
 
 ---
 
 ### 5. Custom Embedded Hosts (OpenResty/Nginx, Roblox/Luau, Game Engines)
 
-See **[`docs/custom-hosts.md`](docs/custom-hosts.md)** and **[`docs/backends/lua-profiles.md`](docs/backends/lua-profiles.md)** for binding host globals with `flick.lua-ffi`, `@export` entrypoints, and adding custom sandbox global snapshots.
+See **[`docs/custom-hosts.md`](docs/custom-hosts.md)**, **[`docs/lua-ffi.md`](docs/lua-ffi.md)**, and **[`docs/backends/lua-profiles.md`](docs/backends/lua-profiles.md)** for the `flick.lua-ffi@0.1.0` value ABI, host observations, `@export` entrypoints, and custom sandbox global snapshots.
 
 ---
 
 ## Development
+
+See **[`CONTRIBUTING.md`](CONTRIBUTING.md)** for full quality-gate and release details:
 
 ```bash
 nix develop                      # pinned rustc, node 24, just, Lua 5.1.5, LuaJIT 2.1, LÖVE 11.5

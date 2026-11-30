@@ -1,0 +1,11 @@
+# cargo-nextest runs every test in its own process and writes JUnit XML with
+# per-test timings to target/nextest/ci/junit.xml under `--profile ci`.
+
+[profile.default]
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

@@ -6,9 +6,9 @@
 //! `while true do` loops, and canonical instances emit direct method entries
 //! (`M.__dm_<inst>__<method>`).
 
+use crate::observations::CallerContext;
 use flick_backend_support::names::instance;
 use flick_backend_support::tail;
-use flick_ffi::ffi::observations::CallerContext;
 use flick_ir::{
     Expr as IrExpr, ExprKind as Ir, InstanceInfo, ItemKind, Lit, Param, Pat, Span, default_method,
 };

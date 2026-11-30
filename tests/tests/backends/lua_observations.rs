@@ -43,7 +43,7 @@ fn slice<'a>(diagnostic: &serde_json::Value, source: &'a str) -> &'a str {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn secret_values_allow_approved_sinks_and_reject_illegal_observations_at_exact_spans() {
     let ok_src = r#"module App exposing (main)
 
@@ -145,7 +145,7 @@ let main () =
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn fail_closed_metadata_provenance_restricted_snippet_and_stale_combat_capability() {
     let bad_src = r#"module App exposing (main)
 
@@ -214,7 +214,7 @@ let main () =
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn release_lowering_preserves_dynamic_lookup_and_caller_sensitive_barriers() {
     let src = r#"module App exposing (main)
 

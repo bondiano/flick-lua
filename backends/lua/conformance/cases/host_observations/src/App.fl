@@ -20,8 +20,7 @@ foreign pure record_obs from inline "record_obs"
 
 @export "sanitize_host_str"
 sanitize_host_str : String -> String
-let sanitize_host_str s =
-  "len=" ++ show (String.length s) ++ ":val=" ++ s
+let sanitize_host_str s = "len=" ++ show (String.length s) ++ ":val=" ++ s
 
 @export "handle_event"
 handle_event : String -> Int -> String

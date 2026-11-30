@@ -4,28 +4,94 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check-and-e2e:
-    runs-on: ubuntu-24.04
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+      # No performance or WASM size budget may be loosened on a PR without a `reason` (`just ratchet`).
+      - name: Check performance and WASM size budget ratchet
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          node --test tools/perf/*.test.mjs tools/perf/lua/*.test.mjs
+          node tools/perf/ratchet.mjs FETCH_HEAD
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0,cargo-machete@0.9.2
+      - run: just lint
+
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0,cargo-nextest@0.9.148
+      - name: Run workspace unit and non-ignored integration tests
+        run: |
+          cargo nextest run --profile ci --workspace
+          cargo test --workspace --doc
+          just feature-test
+          node --test tools/backend-package/*.test.mjs tools/style/*.test.mjs tools/perf/*.test.mjs tools/perf/lua/*.test.mjs backends/lua/conformance/lib.test.mjs
+      - name: Verify committed component.wasm reproducibility and size budget
+        run: just check-component
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-unit
+          path: target/nextest/ci/junit.xml
+
+  lua-e2e:
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Checkout pinned flick-lang compiler
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: bondiano/flick-lang
           ref: a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0
           path: .flick-lang
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.16.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+          cache: pnpm
+          cache-dependency-path: .flick-lang/pnpm-lock.yaml
+      - name: Apply portable List/*.fl bodies (#1195) onto pinned flick-lang
+        run: node tools/flick-lang-overlay/apply.mjs .flick-lang
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
-      - name: Install pinned Lua hosts and tools
+      - name: Install pinned Lua 5.1.5, LuaJIT 2.1, and LÖVE 11.5 hosts
         run: |
           lua=$(nix build --no-link --print-out-paths .#lua5_1)
           luajit=$(nix build --no-link --print-out-paths .#luajit)
@@ -36,26 +102,92 @@ jobs:
             echo "LUAJIT=$luajit/bin/luajit"
             echo "LOVE=$love/bin/love"
           } >> "$GITHUB_ENV"
+          # GitHub Actions prepends each line of GITHUB_PATH to PATH: writing
+          # love -> luajit -> lua puts PUC-Rio Lua 5.1.5 ahead of LuaJIT for `lua`
+          # while exposing `luac`, `luajit`, and `love` on PATH for REPL sessions.
+          {
+            echo "$love/bin"
+            echo "$luajit/bin"
+            echo "$lua/bin"
+          } >> "$GITHUB_PATH"
+      - name: Verify pinned Lua host executables on PATH
+        run: |
+          lua -v 2>&1 | grep -F 'Lua 5.1.5'
+          luac -v 2>&1 | grep -F 'Lua 5.1.5'
+          luajit -v 2>&1 | grep -F 'LuaJIT 2.1.'
+          love --version 2>&1 | grep -F 'LOVE 11.5'
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            .flick-lang -> .flick-lang/target
+          shared-key: e2e
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Check formatting, clippy, unit tests, component reproducibility, and probes
-        run: just check
-      - name: Build flick CLI from pinned flick-lang commit
+          tool: just@1.59.0,cargo-nextest@0.9.148
+      - name: Build flick compiler and JS runtimes for differential parity
         run: |
+          pnpm -C .flick-lang install --frozen-lockfile
+          pnpm -C .flick-lang/runtime build
+          pnpm -C .flick-lang/packages/effect-ts build
           cargo build --manifest-path .flick-lang/Cargo.toml -p flick --profile e2e --bin flick
-          echo "FLICK_BIN=$PWD/.flick-lang/target/e2e/flick" >> "$GITHUB_ENV"
-          echo "FLICK_STD_PATH=$PWD/.flick-lang/packages/std" >> "$GITHUB_ENV"
-      - name: Run fixtures, LÖVE 11.5, WoW, conformance, and CLI/REPL integration suites
+          {
+            echo "FLICK_BIN=$PWD/.flick-lang/target/e2e/flick"
+            echo "FLICK_STD_PATH=$PWD/.flick-lang/packages/std"
+            echo "FLICK_LANG_DIR=$PWD/.flick-lang"
+          } >> "$GITHUB_ENV"
+      - name: Run host probes, .fl formatting & pack checks, fixtures, LÖVE, WoW, conformance, REPL, and differential kernel parity
         run: |
+          just lua-probes
+          just check-fl "$FLICK_BIN"
           just lua-run "$FLICK_BIN"
           just lua-love "$FLICK_BIN"
           just lua-wow "$FLICK_BIN"
           just lua-conformance "$FLICK_BIN"
           just test-e2e "$FLICK_BIN"
           just kernel-lua "$FLICK_BIN"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-lua-e2e
+          path: target/nextest/ci/junit.xml
+
+  nix:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Whether the flake's inputs changed
+        id: flake
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
+        run: |
+          changed=true
+          if [ -n "$BASE" ] && git fetch --depth=1 origin "$BASE" &&
+            git diff --quiet FETCH_HEAD HEAD -- flake.nix flake.lock Cargo.lock rust-toolchain.toml .tool-versions .github/workflows/ci.yml; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@v31
+        if: steps.flake.outputs.changed == 'true'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Evaluate every supported platform
+        if: steps.flake.outputs.changed == 'true'
+        run: nix flake check --all-systems --no-build
+      - name: Verify devShell pinned toolchains and Lua hosts
+        if: steps.flake.outputs.changed == 'true'
+        run: |
+          nix develop --command bash -euo pipefail -c '
+            want_rust=$(sed -n "s/^channel = \"\(.*\)\"/\1/p" rust-toolchain.toml)
+            test "$(rustc --version | cut -d" " -f2)" = "$want_rust"
+            node -e "const [major, minor] = process.versions.node.split(\".\").map(Number); if (major < 24 || (major === 24 && minor < 18)) throw new Error(\"node >= 24.18 required\")"
+            just --version
+            cargo machete --version
+            cargo nextest --version
+            lua -v 2>&1 | grep -F "Lua 5.1.5"
+            luajit -v 2>&1 | grep -F "LuaJIT 2.1."
+            love --version 2>&1 | grep -F "LOVE 11.5"
+          '

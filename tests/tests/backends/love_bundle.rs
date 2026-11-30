@@ -29,7 +29,7 @@ fn love_package_path() -> String {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn love_bundle_builds_deterministic_archive_and_invalidates_on_asset_change() {
     let (bytes, sha) = lua_component_bytes();
     let love_pkg = love_package_path();
@@ -95,7 +95,7 @@ let main () =
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn physics_contact_borrow_cannot_escape_through_storage_or_closures() {
     let (bytes, sha) = lua_component_bytes();
     let love_pkg = love_package_path();

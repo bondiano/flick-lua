@@ -136,20 +136,20 @@ let main () =
   // 4. Scoped services, nested `provide` (no hoisting), and `Layer.run`/`merge`.
   let outer_layer = Layer.succeed Tag { label = fun () -> "outer" }
   let inner_layer = Layer.succeed Tag { label = fun () -> "inner" }
-  let nested =
-    provide outer_layer {
-      let a = Tag.label ()
-      let b = provide inner_layer { Tag.label () }
-      let c = Tag.label ()
-      a ++ "," ++ b ++ "," ++ c
-    }
+  let nested = provide outer_layer {
+    let a = Tag.label ()
+    let b = provide inner_layer { Tag.label () }
+    let c = Tag.label ()
+    a ++ "," ++ b ++ "," ++ c
+  }
   let ctr = Ref.make 10
   let tag_layer = Layer.succeed Tag { label = fun () -> "layered" }
-  let ctr_layer = Layer.succeed Counter {
-    next = fun () ->
-      Ref.update ctr (fun n -> n + 1)
-      Ref.get ctr
-  }
+  let ctr_layer =
+    Layer.succeed Counter {
+      next = fun () ->
+        Ref.update ctr (fun n -> n + 1)
+        Ref.get ctr
+    }
   let combined = Layer.merge tag_layer ctr_layer
   let layered =
     Layer.run combined (fun () ->

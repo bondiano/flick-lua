@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use flick_backend::{Diagnostic, Span as WireSpan};
-use flick_ffi::ffi::observations::{
+use super::schema::{
     CallerContext, CombatPolicy, KNOWN_REQUIRED_OBSERVATIONS, LookupMode, ProfileProvenance,
 };
+use flick_backend::{Diagnostic, Span as WireSpan};
 use flick_ir::{AdapterArg, Binding, Expr, ExprKind, Foreign, IrType, ItemKind, Program, TypeRef};
 
 use super::LuaObservations;

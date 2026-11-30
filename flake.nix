@@ -30,6 +30,14 @@
           overlays = [ rust-overlay.overlays.default ];
         };
       rustToolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+      rustDevToolchainFor =
+        pkgs:
+        (rustToolchainFor pkgs).override (toolchain: {
+          extensions = toolchain.extensions ++ [
+            "rust-analyzer"
+            "rust-src"
+          ];
+        });
     in
     {
       packages = forAllSystems (
@@ -38,7 +46,24 @@
           pkgs = pkgsFor system;
         in
         {
-          inherit (pkgs) lua5_1 luajit love;
+          inherit (pkgs) lua5_1 luajit;
+        }
+        // lib.optionalAttrs (!pkgs.stdenv.hostPlatform.isDarwin) {
+          inherit (pkgs) love;
+        }
+      );
+
+      checks = forAllSystems (
+        system:
+        let
+          pkgs = pkgsFor system;
+        in
+        {
+          toolchain = pkgs.runCommand "flick-lua-toolchain-check" { } ''
+            test -f ${./rust-toolchain.toml}
+            test -f ${./backends/lua/package/backend.json}
+            touch "$out"
+          '';
         }
       );
 
@@ -46,7 +71,7 @@
         system:
         let
           pkgs = pkgsFor system;
-          rustToolchain = rustToolchainFor pkgs;
+          rustToolchain = rustDevToolchainFor pkgs;
         in
         {
           default = pkgs.mkShell {
@@ -56,7 +81,12 @@
               [
                 rustToolchain
                 nodejs_24
+                pnpm
                 just
+                cargo-machete
+                cargo-nextest
+                jq
+                # Both Lua packages install `lua`; lua5_1 comes first so `lua` is PUC-Rio Lua 5.1.5.
                 lua5_1
                 luajit
               ]
@@ -64,14 +94,19 @@
                 love
               ];
 
+            env.RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
+
             shellHook = ''
               export LUA51="${pkgs.lua5_1}/bin/lua"
               export LUAC="${pkgs.lua5_1}/bin/luac"
               export LUAJIT="${pkgs.luajit}/bin/luajit"
               ${lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''export LOVE="${pkgs.love}/bin/love"''}
+              echo "flick-lua dev shell: $(${rustToolchain}/bin/rustc --version), node $(node --version)"
             '';
           };
         }
       );
+
+      formatter = forAllSystems (system: (pkgsFor system).nixfmt);
     };
 }

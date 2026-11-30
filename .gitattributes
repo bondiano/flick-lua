@@ -1,0 +1,3 @@
+# backends/lua/profiles/api/wow.lua writes the WoW API snapshots from the pinned mirror commits
+backends/lua/profiles/api/wow-retail.txt linguist-generated=true
+backends/lua/profiles/api/wow-forever.txt linguist-generated=true

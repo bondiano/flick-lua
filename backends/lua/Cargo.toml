@@ -25,7 +25,6 @@ guest = []
 [dependencies]
 flick-backend.workspace = true
 flick-backend-support.workspace = true
-flick-ffi.workspace = true
 flick-ir.workspace = true
 flick-pretty.workspace = true
 

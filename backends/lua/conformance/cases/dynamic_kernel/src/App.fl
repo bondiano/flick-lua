@@ -94,7 +94,10 @@ let run_kernel max_i32 min_i32 zero_i32 neg_one_f earth =
   let nul = "a\u{0}b"
   let b1 = Bytes.encode_utf8 "flick-840"
   let b64 = Bytes.encode_base64url b1
-  let b2 = match Bytes.decode_base64url b64 with | Some bs -> bs | None -> Bytes.empty
+  let b2 =
+    match Bytes.decode_base64url b64 with
+    | Some bs -> bs
+    | None -> Bytes.empty
   let str_out =
     show (
       String.length earth,
@@ -109,15 +112,20 @@ let run_kernel max_i32 min_i32 zero_i32 neg_one_f earth =
   // 5. Untagged BigInt / List / Int discrimination.
   let untagged_out =
     classify (DVBig (big_mul + 1n))
-    ++ "|"
-    ++ classify (DVList [zero_i32, 1, 2])
-    ++ "|"
-    ++ classify (DVNum (42 + zero_i32))
-  "i32=" ++ i32_out
-    ++ "\nfloat=" ++ float_out
-    ++ "\nexact=" ++ exact_out
-    ++ "\nstr=" ++ str_out
-    ++ "\nuntagged=" ++ untagged_out
+      ++ "|"
+      ++ classify (DVList [zero_i32, 1, 2])
+      ++ "|"
+      ++ classify (DVNum (42 + zero_i32))
+  "i32="
+    ++ i32_out
+    ++ "\nfloat="
+    ++ float_out
+    ++ "\nexact="
+    ++ exact_out
+    ++ "\nstr="
+    ++ str_out
+    ++ "\nuntagged="
+    ++ untagged_out
 
 main : Unit
 let main = ()

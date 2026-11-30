@@ -1,0 +1,47 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  perf:
+    uses: ./.github/workflows/perf.yml
+
+  report:
+    needs: [ci, perf]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize nightly verification and performance gates
+        env:
+          CI: ${{ needs.ci.result }}
+          PERF: ${{ needs.perf.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Nightly"
+            echo
+            echo "| job | what it holds | result |"
+            echo "|---|---|---|"
+            echo "| \`ci\` | lint, unit, component reproducibility, LÖVE/WoW/conformance/REPL, differential kernel parity, Nix flake | $CI |"
+            echo "| \`perf\` | reproducible Lua/LÖVE/WoW benchmarks against \`tools/perf/lua/budgets.json\` | $PERF |"
+            echo
+            echo "Run: $RUN"
+            if [ "$CI" != success ] || [ "$PERF" != success ]; then
+              echo
+              echo "### Failed"
+              echo
+              echo "Inspect the failing job at $RUN."
+              exit 1
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

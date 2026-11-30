@@ -1,13 +1,13 @@
-//! Live Lua REPL conformance and code-view integration tests through `flick repl`,
-//! exercising `backends/lua/package/component.wasm` on persistent Lua 5.1 and `LuaJIT`
-//! processes as well as `:lua` code-view inspection and `:compare`.
+//! Live Lua REPL conformance and code-inspection integration tests through `flick repl`
+//! and `flick inspect`, exercising `backends/lua/package/component.wasm` on persistent
+//! Lua 5.1 and `LuaJIT` processes as well as `:backend lua` and `:compare --backends vm,lua`.
 
 mod common;
 
 use std::fs;
 use std::path::PathBuf;
 
-use common::{flick_stdin_in, project, repo_root};
+use common::{flick_in, flick_stdin_in, project, repo_root};
 
 fn pinned_lua_project(name: &str, dialect: &str) -> PathBuf {
     let bytes = fs::read(repo_root().join("backends/lua/package/component.wasm"))
@@ -46,7 +46,6 @@ List.fold_left (fun a b -> a + b) 0 xs
 let (_, parts) = List.span (fun x -> x < 4) xs
 parts
 :type xs
-:lua List.map (fun x -> x + 1) [1, 2]
 :quit
 ";
         let out = flick_stdin_in(&dir, &["repl", "--target", "lua"], script);
@@ -68,9 +67,16 @@ parts
             stdout.contains("List Int"),
             "dialect={dialect} missing :type output:\n{stdout}"
         );
+        let inspect = flick_in(&dir, &["inspect", "--emit", "output", "src/App.fl"]);
+        let inspect_out = String::from_utf8_lossy(&inspect.stdout);
+        let inspect_err = String::from_utf8_lossy(&inspect.stderr);
         assert!(
-            stdout.contains("local ") || stdout.contains("function"),
-            "dialect={dialect} missing :lua code view:\n{stdout}"
+            inspect.status.success(),
+            "dialect={dialect} inspect failed:\nstdout:\n{inspect_out}\nstderr:\n{inspect_err}"
+        );
+        assert!(
+            inspect_out.contains("local ") || inspect_out.contains("function"),
+            "dialect={dialect} missing Lua inspect output:\n{inspect_out}"
         );
     }
 }
@@ -83,7 +89,7 @@ fn lua_repl_backend_switch_and_compare_preserve_bindings() {
 let base = 21
 :backend lua
 base * 2
-:compare List.partition (fun n -> n % 2 == 0) [1, 2, 3, 4]
+:compare --backends vm,lua List.partition (fun n -> n % 2 == 0) [1, 2, 3, 4]
 :quit
 ";
     let out = flick_stdin_in(&dir, &["repl"], script);

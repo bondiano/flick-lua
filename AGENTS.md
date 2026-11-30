@@ -3,6 +3,7 @@
 `flick-lua` develops the Flick WebAssembly backend component (`flick/lua`,
 `backends/lua`) and reviewed Lua host packages (`packages/love`, `packages/wow`)
 in a dedicated open repository decoupled from core `flick-lang` releases.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, quality gates, and release workflows.
 
 ## Repository map
 
@@ -34,5 +35,7 @@ in a dedicated open repository decoupled from core `flick-lang` releases.
 
 Enter `nix develop` (which pins `rustc`, `node`, `just`, Lua 5.1.5, `luac`, LuaJIT 2.1, and LÖVE 11.5):
 
-- `just check`: `cargo fmt --check`, `cargo clippy`, `cargo test --workspace`, JS unit tests, `check-component`, and `lua-probes`.
-- `just all /path/to/flick`: runs `check`, `lua-run`, `lua-love` (including `#841` AoS/SoA/FFI benchmarks), `lua-wow`, `lua-conformance`, `test-e2e` (including live Lua 5.1 & LuaJIT REPL sessions), and `kernel-lua`.
+- `just lint`: `rustfmt.toml`, workspace + `--no-default-features` + `wasm32` guest `clippy -D warnings`, `cargo machete`, `tools/style/no-iife.mjs`, and `tools/style/links.mjs`.
+- `just ratchet origin/main`: holds `tools/perf/lua/budgets.json` and the `component.wasm` byte budget in `justfile` against unreasoned loosening.
+- `just check`: `lint`, `test` (including `every_fact_carries_its_evidence` and `ignored_tests`), `check-component`, and `lua-probes`.
+- `just all /path/to/flick`: runs `check`, `check-fl` (`flick fmt --check` + `flick check` on `examples/love-arcade` and `examples/wow-status-addon`), `lua-run`, `lua-love` (including `#841` AoS/SoA/FFI benchmarks), `lua-wow`, `lua-conformance`, `test-e2e` (under `cargo-nextest` with JUnit output, including live Lua 5.1 & LuaJIT REPL sessions), and `kernel-lua`.

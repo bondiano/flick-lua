@@ -5,12 +5,11 @@
 //! sinks/results, profile/version provenance, and fail-closed validation of
 //! unknown required metadata.
 
+pub(crate) mod schema;
 mod validate;
 
-use flick_ffi::ffi::observations::{
-    CallerContext, CombatPolicy, LookupMode, MetamethodMode, ReentrancyMode,
-};
 use flick_ir::{AdapterArg, Binding, Foreign};
+pub(crate) use schema::{CallerContext, CombatPolicy, LookupMode, MetamethodMode, ReentrancyMode};
 
 pub(crate) use validate::{validate_foreign, validate_intrinsic_uses};
 

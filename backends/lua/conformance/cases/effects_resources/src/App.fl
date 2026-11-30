@@ -51,11 +51,7 @@ let bench_sync limit =
       Ref.get acc
     else
       let v =
-        try
-          provide layer {
-            if EnvTag.tag () == "sync" then i else Fail.fail (BadCode i)
-          }
-        with
+        try provide layer { if EnvTag.tag () == "sync" then i else Fail.fail (BadCode i) } with
         | BadCode n -> n
       Ref.update acc (fun cur -> cur + v)
       loop (i + 1)
@@ -130,13 +126,12 @@ let run_effects seed =
   // 4. Nested provide (no hoisting) + R9 shared lazy + foreign sync catch (ok & err).
   let outer = Layer.succeed EnvTag { tag = fun () -> "out" }
   let inner = Layer.succeed EnvTag { tag = fun () -> "in" }
-  let prov =
-    provide outer {
-      let a = EnvTag.tag ()
-      let b = provide inner { EnvTag.tag () }
-      let c = EnvTag.tag ()
-      a ++ "," ++ b ++ "," ++ c
-    }
+  let prov = provide outer {
+    let a = EnvTag.tag ()
+    let b = provide inner { EnvTag.tag () }
+    let c = EnvTag.tag ()
+    a ++ "," ++ b ++ "," ++ c
+  }
   let lazy_hits = Ref.make 0
   let cell = lazy {
     Ref.update lazy_hits (fun n -> n + 1)
@@ -146,12 +141,46 @@ let run_effects seed =
   let l1 = await cell
   let l2 = await cell
   let l3 = Ref.get lazy_hits
-  let f_ok = try host_op seed with | HostFail m -> "err:" ++ m
-  let f_err = try host_op (0 - seed) with | HostFail m -> "err:" ++ m
-  "cold=" ++ show c0 ++ ":" ++ show c1 ++ ":" ++ show c2
-    ++ "\ntail_abort=" ++ show tail_sum ++ "|" ++ Ref.get abort_log ++ ":" ++ abort_val
-    ++ "\ncontrol=" ++ show emitted ++ "|" ++ Ref.get disc_log ++ ":" ++ disc_val ++ "|double_die=" ++ show double_die
-    ++ "\nprov_lazy_catch=" ++ prov ++ "|" ++ show l0 ++ ":" ++ show l1 ++ ":" ++ show l2 ++ ":" ++ show l3 ++ "|" ++ f_ok ++ "|" ++ f_err
+  let f_ok =
+    try host_op seed with
+    | HostFail m -> "err:" ++ m
+  let f_err =
+    try host_op (0 - seed) with
+    | HostFail m -> "err:" ++ m
+  "cold="
+    ++ show c0
+    ++ ":"
+    ++ show c1
+    ++ ":"
+    ++ show c2
+    ++ "\ntail_abort="
+    ++ show tail_sum
+    ++ "|"
+    ++ Ref.get abort_log
+    ++ ":"
+    ++ abort_val
+    ++ "\ncontrol="
+    ++ show emitted
+    ++ "|"
+    ++ Ref.get disc_log
+    ++ ":"
+    ++ disc_val
+    ++ "|double_die="
+    ++ show double_die
+    ++ "\nprov_lazy_catch="
+    ++ prov
+    ++ "|"
+    ++ show l0
+    ++ ":"
+    ++ show l1
+    ++ ":"
+    ++ show l2
+    ++ ":"
+    ++ show l3
+    ++ "|"
+    ++ f_ok
+    ++ "|"
+    ++ f_err
 
 main : Unit ->{} Unit
 let main () = ()

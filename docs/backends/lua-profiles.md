@@ -51,7 +51,7 @@ the SDL dummy drivers, OpenAL's null driver). The game runs the probe in
 `love.load`; its first `love.update` reports itself and quits. Each output
 must equal the probe's expectation, `<probe>.<host>.expected` or
 `<probe>.expected`. The expectations were written from the Lua manuals,
-the hosts' sources and Flick's [numeric policy](numeric-policy.md), not
+the hosts' sources and Flick's [numeric policy](https://github.com/bondiano/flick-lang/blob/main/docs/backends/numeric-policy.md), not
 from a run. The recipe also compares the executable API snapshots with
 their hosts and writes a `FlickProbes` addon for each WoW profile under
 `target/lua-probes/wow/`. Lua 5.1's `luac -p` parses that addon; no WoW
@@ -74,7 +74,7 @@ Results of 2026-11-24, on Lua 5.1.5, LuaJIT 2.1.1785763465 and LÖVE 11.5
 
 The probes are positive and negative at once: each line records what a host
 does, including where it differs from Flick's contract. A kernel must
-guard every such difference; the [numeric policy](numeric-policy.md) states
+guard every such difference; the [numeric policy](https://github.com/bondiano/flick-lang/blob/main/docs/backends/numeric-policy.md) states
 the results it must produce.
 
 ## Fixtures
@@ -345,7 +345,7 @@ backend generates, gives it `Some`, `None` and `Ordering` in the
 representation of the program. Generated code calls `K` for:
 
 - `Int` arithmetic, which wraps to 32 bits, divides toward zero and gives
-  `0` for a zero divisor, as the [numeric policy](numeric-policy.md) says,
+  `0` for a zero divisor, as the [numeric policy](https://github.com/bondiano/flick-lang/blob/main/docs/backends/numeric-policy.md) says,
   and that of `Int8`, `Int16`, `UInt8`, `UInt16` and `UInt32`, doubles
   wrapped to their width; `Float32`, a double rounded to binary32 after each
   operation; the bit operations and shifts, and the conversions between the

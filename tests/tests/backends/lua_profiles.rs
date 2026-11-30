@@ -63,7 +63,7 @@ const MINIMAL: &str = "module App exposing (main)\n\nmain : Unit -> Unit\nlet ma
 /// The Lua kernel holds a `BigInt` exactly on every profile, as a value of
 /// limbs of 24 bits.
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn a_big_integer_is_the_kernels_on_every_profile() {
     for environment in ["lua/love", "lua/wow-retail"] {
         let root = lua_project("lua_profile_bigint", environment, REACHED, &[]);
@@ -77,7 +77,7 @@ fn a_big_integer_is_the_kernels_on_every_profile() {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn a_profile_the_backend_does_not_know_is_refused() {
     let host = "schema-version = 1\n[package]\nname = \"host-love12\"\nversion = \"0.1.0\"\n\
         [project]\nkind = \"lib\"\n[host]\nname = \"love-12\"\nbackend = \"lua\"\ntags = [\"love12\"]\n";
@@ -137,7 +137,7 @@ fn chunk(root: &Path) -> String {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn a_build_writes_a_chunk_per_module_and_a_rebuild_is_identical() {
     let root = lua_project("lua_profile_generate", "lua/wow-retail", SHAPES, &[]);
     let out = flick_in(&root, &["build", "--offline"]);
@@ -217,7 +217,7 @@ fn wide(n: usize) -> String {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn what_cannot_be_generated_is_refused_at_its_source_and_keeps_the_output() {
     let root = lua_project("lua_profile_keep", "lua/wow-retail", SHAPES, &[]);
     assert!(flick_in(&root, &["build", "--offline"]).status.success());
@@ -262,7 +262,7 @@ fn what_cannot_be_generated_is_refused_at_its_source_and_keeps_the_output() {
 
 /// `flick run`, and `flick test` without an interpreter or on World of Warcraft.
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn run_is_refused_because_the_host_runs_the_program_and_test_needs_an_interpreter() {
     let love = lua_project("lua_profile_run", "lua/love", SHAPES, &[]);
     let wow = lua_project("lua_profile_test_wow", "lua/wow-retail", SHAPES, &[]);
@@ -302,7 +302,7 @@ fn run_is_refused_because_the_host_runs_the_program_and_test_needs_an_interprete
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn a_dialect_the_host_does_not_run_is_refused_not_replaced() {
     let root = lua_project("lua_profile_dialect", "lua/wow-retail", SHAPES, &[]);
     assert!(flick_in(&root, &["build", "--offline"]).status.success());
@@ -325,7 +325,7 @@ fn a_dialect_the_host_does_not_run_is_refused_not_replaced() {
 }
 
 #[test]
-#[ignore = "requires just wasm-backends"]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
 fn a_wow_global_outside_the_api_snapshot_is_refused_at_its_use() {
     let app = "module App exposing (main)\n\n\
         open_file : String ->{} Unit\nforeign open_file from global \"io.open\"\n  arity 1\n\n\

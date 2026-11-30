@@ -10,12 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flick_backend_support::Known;
-use flick_ffi::ffi::observations::ReentrancyMode;
 use flick_ir::{
     Constructor, Expr, ExprKind, Foreign, IrType, ItemKind, Lang, Pat, Program, Rep, Stmt,
 };
 
-use crate::observations::LuaObservations;
+use crate::observations::{LuaObservations, ReentrancyMode};
 use crate::secrets::SecretTypes;
 
 use super::escape_scan::{check_value_payload_reasons, scan_local_uses};

@@ -13,7 +13,7 @@ environment = "lua/love"
 [build.backend]
 id = "flick/lua"
 version = "0.1.0"
-sha256 = "9bfea316f87a24736dc1fdb76153b71dfd408f066d44b94ba1c3aca58bafd6ea"
+sha256 = "df5f328a67f0a5198f6f6ae007c0aaeeda218cfc7b5d60e6990f9228d5ec8087"
 component = "../../backends/lua/package/component.wasm"
 
 [target.lua]

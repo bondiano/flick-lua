@@ -25,8 +25,7 @@ let main () =
     | Ask.ask () -> 21
   // 2. `abort` handler unwinds inner `scope` LIFO finalizers before arm runs.
   let abort_log = Ref.make ""
-  let push_abort s =
-    Ref.update abort_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let push_abort s = Ref.update abort_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
   let abort_res =
     try
       scope {

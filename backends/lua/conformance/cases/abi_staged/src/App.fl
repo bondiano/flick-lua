@@ -153,10 +153,22 @@ let run_abi pos neg =
       v_unit == Some (),
     )
   // 2. Multi-return, nil_err (both ok & err!), ok_err (both ok & err!), single-value adjustment
-  let ne_ok = match nil_err_lookup pos with | Ok (s, n) -> s ++ "/" ++ show n | Err e -> "E:" ++ e
-  let ne_err = match nil_err_lookup neg with | Ok (s, n) -> s ++ "/" ++ show n | Err e -> "E:" ++ e
-  let oe_ok = match ok_err_lookup pos with | Ok (n, s) -> show n ++ "/" ++ s | Err e -> "E:" ++ e
-  let oe_err = match ok_err_lookup neg with | Ok (n, s) -> show n ++ "/" ++ s | Err e -> "E:" ++ e
+  let ne_ok =
+    match nil_err_lookup pos with
+    | Ok (s, n) -> s ++ "/" ++ show n
+    | Err e -> "E:" ++ e
+  let ne_err =
+    match nil_err_lookup neg with
+    | Ok (s, n) -> s ++ "/" ++ show n
+    | Err e -> "E:" ++ e
+  let oe_ok =
+    match ok_err_lookup pos with
+    | Ok (n, s) -> show n ++ "/" ++ s
+    | Err e -> "E:" ++ e
+  let oe_err =
+    match ok_err_lookup neg with
+    | Ok (n, s) -> show n ++ "/" ++ s
+    | Err e -> "E:" ++ e
   let holes = multi_holes pos
   let adj = count_args (raw_extra pos) (raw_extra pos)
   // 3. `this` single receiver eval, variadic + optional nil hole, opaque handle identity
@@ -172,12 +184,38 @@ let run_abi pos neg =
   let f2 = fire_listeners 2
   let rm = remove_listener cb
   let f3 = fire_listeners 3
-  "nil_safe=" ++ nil_safe
-    ++ "\nreturns=" ++ ne_ok ++ "|" ++ ne_err ++ "|" ++ oe_ok ++ "|" ++ oe_err
-    ++ "|holes=" ++ show holes ++ "|adj=" ++ show adj
-    ++ "\nthis=" ++ show b1 ++ ":" ++ show evals ++ ":" ++ show b2 ++ ":" ++ show same
-    ++ "\nstaged=" ++ show f1 ++ ":" ++ show f2 ++ ":" ++ show rm ++ ":" ++ show f3
-    ++ "|trace=" ++ get_trace ()
+  "nil_safe="
+    ++ nil_safe
+    ++ "\nreturns="
+    ++ ne_ok
+    ++ "|"
+    ++ ne_err
+    ++ "|"
+    ++ oe_ok
+    ++ "|"
+    ++ oe_err
+    ++ "|holes="
+    ++ show holes
+    ++ "|adj="
+    ++ show adj
+    ++ "\nthis="
+    ++ show b1
+    ++ ":"
+    ++ show evals
+    ++ ":"
+    ++ show b2
+    ++ ":"
+    ++ show same
+    ++ "\nstaged="
+    ++ show f1
+    ++ ":"
+    ++ show f2
+    ++ ":"
+    ++ show rm
+    ++ ":"
+    ++ show f3
+    ++ "|trace="
+    ++ get_trace ()
 
 main : Unit
 let main = ()

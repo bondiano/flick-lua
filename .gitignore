@@ -1,5 +1,7 @@
 /target
 /**/.flick
 /**/dist
+/.flick-lang
 /.direnv
 /.DS_Store
+/perf.log

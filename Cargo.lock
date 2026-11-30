@@ -3,23 +3,6 @@
 version = 4
 
 [[package]]
-name = "annotate-snippets"
-version = "0.12.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
-dependencies = [
- "anstyle",
- "memchr",
- "unicode-width",
-]
-
-[[package]]
-name = "anstyle"
-version = "1.0.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
-
-[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -154,7 +137,6 @@ version = "0.1.0"
 dependencies = [
  "flick-backend",
  "flick-backend-support",
- "flick-ffi",
  "flick-ir",
  "flick-pretty",
  "toml",
@@ -178,29 +160,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flick-diagnostics"
-version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
-dependencies = [
- "annotate-snippets",
- "flick-ir",
- "serde",
- "serde_json",
- "strsim",
-]
-
-[[package]]
-name = "flick-ffi"
-version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
-dependencies = [
- "flick-diagnostics",
- "flick-syntax",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "flick-ir"
 version = "0.1.0"
 source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
@@ -219,42 +178,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "flick-plugin"
-version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
-dependencies = [
- "flick-plugin-macros",
- "fln-literals",
- "serde",
-]
-
-[[package]]
-name = "flick-plugin-macros"
-version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
-dependencies = [
- "proc-macro2",
- "quote",
-]
-
-[[package]]
 name = "flick-pretty"
 version = "0.1.0"
 source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
 dependencies = [
  "typed-arena",
  "unicode-segmentation",
-]
-
-[[package]]
-name = "flick-syntax"
-version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0#a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0"
-dependencies = [
- "flick-diagnostics",
- "flick-ir",
- "flick-plugin",
- "fln-literals",
 ]
 
 [[package]]
@@ -462,12 +391,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "strsim"
-version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -566,12 +489,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "unicode-width"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "version_check"
