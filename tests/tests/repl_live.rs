@@ -67,7 +67,7 @@ parts
             stdout.contains("List Int"),
             "dialect={dialect} missing :type output:\n{stdout}"
         );
-        let inspect = flick_in(&dir, &["inspect", "--emit", "output", "src/App.fl"]);
+        let inspect = flick_in(&dir, &["inspect", "--emit", "output", "App"]);
         let inspect_out = String::from_utf8_lossy(&inspect.stdout);
         let inspect_err = String::from_utf8_lossy(&inspect.stderr);
         assert!(
