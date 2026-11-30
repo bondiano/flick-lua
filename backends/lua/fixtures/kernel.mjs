@@ -91,7 +91,12 @@ mkdirSync(out, { recursive: true });
 /** The JSON report of `modules` on `target` in `dir` for `profile`. */
 function report(dir, modules, target, profile, path) {
   const args = ["test", "--target", target, "--profile", profile, "--seed", "1", "--reporter", "json", ...modules];
-  const result = run(flick, args, { cwd: dir, env: { ...env, PATH: path } });
+  const childEnv = { ...env, PATH: path };
+  if (target !== "lua") {
+    if (flickLangRoot) childEnv.FLICK_BACKENDS_PATH = join(flickLangRoot, "backends");
+    else delete childEnv.FLICK_BACKENDS_PATH;
+  }
+  const result = run(flick, args, { cwd: dir, env: childEnv });
   if (!result.stdout.startsWith("{")) {
     throw new Error(`flick test --target ${target} --profile ${profile} wrote no report:\n${result.stderr}`);
   }
