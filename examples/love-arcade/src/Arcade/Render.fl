@@ -1,0 +1,228 @@
+/// Procedural sprite atlas (`ImageData` + GPU `Image`/`Quad` when a graphics
+/// context is created) and strictly synchronous HUD/world renderer.
+///
+/// Draw contract:
+/// - `draw_frame` is strictly synchronous (no suspension, no reordering).
+/// - When `Love.Graphics.is_created ()` is `true`, draws the background,
+///   collectibles, player atlas quad, and HUD directly via `love.graphics`.
+/// - When headless (`t.window = false`), `init_atlas` diagnoses the missing
+///   graphics context explicitly (`GraphicsError.NoGraphicsContext`) while
+///   still building and owning the CPU `ImageData` atlas and recording the
+///   exact synchronous draw-command order for headless acceptance checks.
+@when "lua && love"
+module Arcade.Render exposing (
+  Atlas,
+  init_atlas,
+  atlas_graphic_status,
+  draw_frame,
+  last_draw_order,
+)
+
+import Arcade.State as State exposing (Coin, GameState, Screen(..))
+import List
+import Love.Graphics as Graphics exposing (GraphicsError(..), Image, Quad)
+import Love.Image as ImageData exposing (ImageData)
+import Love.Resource as Resource exposing (Owned, Pool)
+import Option
+import Ref
+
+/// Procedural 32x16 sprite atlas (tile 0: player, tile 1: coin).
+type alias Atlas = {
+  cpu_data : Owned ImageData
+  gpu_image : Option (Owned Image)
+  player_quad : Option (Owned Quad)
+  coin_quad : Option (Owned Quad)
+  diagnostic : Option String
+  draw_order : Ref (List String)
+}
+
+type alias RectPaint = {
+  x0 : Int
+  y0 : Int
+  w : Int
+  h : Int
+  r : Float
+  g : Float
+  b : Float
+}
+
+paint_rect : ImageData -> RectPaint ->{} Unit
+let paint_rect data rect =
+  loop_y : Int ->{} Unit
+  let rec loop_y y =
+    if y >= rect.y0 + rect.h then
+      ()
+    else
+      loop_x : Int ->{} Unit
+      let rec loop_x x =
+        if x >= rect.x0 + rect.w then
+          ()
+        else
+          ImageData.set_pixel data x y rect.r rect.g rect.b 1.0
+          loop_x (x + 1)
+      loop_x rect.x0
+      loop_y (y + 1)
+  loop_y rect.y0
+
+headless_atlas : (Owned ImageData)^{} -> Ref (List String) -> String -> Atlas
+let headless_atlas owned_data draw_order diag = {
+  cpu_data = owned_data
+  gpu_image = None
+  player_quad = None
+  coin_quad = None
+  diagnostic = Some diag
+  draw_order = draw_order
+}
+
+/// Builds the procedural 32x16 atlas (`ImageData`) and uploads GPU `Image` +
+/// `Quad` handles when an active LÖVE graphics context exists.
+init_atlas : Pool -> (String ->{} Unit) ->{} Atlas
+let init_atlas root_pool log_release =
+  let data = ImageData.new_image_data 32 16
+  // Left 16x16 tile: cyan player sprite.
+  paint_rect data { x0 = 2; y0 = 2; w = 12; h = 12; r = 0.25; g = 0.85; b = 0.95 }
+  // Right 16x16 tile: golden collectible star sprite.
+  paint_rect data { x0 = 19; y0 = 3; w = 10; h = 10; r = 0.98; g = 0.82; b = 0.22 }
+  let owned_data =
+    Resource.own_in_pool root_pool data (fun d ->
+      log_release "root_atlas"
+      ImageData.release d
+    )
+  let draw_order = Ref.make []
+  match Graphics.try_new_image_from_data (Resource.value owned_data) with
+  | Err (NoGraphicsContext msg) ->
+    headless_atlas owned_data draw_order ("NoGraphicsContext:" ++ msg)
+  | Err (UnsupportedCapability msg) ->
+    headless_atlas owned_data draw_order ("UnsupportedCapability:" ++ msg)
+  | Err (GraphicsHostFailure msg) ->
+    headless_atlas owned_data draw_order ("GraphicsHostFailure:" ++ msg)
+  | Ok img ->
+    let owned_img =
+      Resource.own_in_pool root_pool img (fun i ->
+        log_release "root_gpu_image"
+        Graphics.release_image i
+      )
+    let pq =
+      Resource.own_in_pool root_pool (Graphics.new_quad 0.0 0.0 16.0 16.0 32.0 16.0) (fun q ->
+        Graphics.release_quad q
+      )
+    let cq =
+      Resource.own_in_pool root_pool (Graphics.new_quad 16.0 0.0 16.0 16.0 32.0 16.0) (fun q ->
+        Graphics.release_quad q
+      )
+    {
+      cpu_data = owned_data
+      gpu_image = Some owned_img
+      player_quad = Some pq
+      coin_quad = Some cq
+      diagnostic = None
+      draw_order = draw_order
+    }
+
+/// Summarizes whether GPU atlas creation succeeded or diagnosed missing context.
+atlas_graphic_status : Atlas -> String
+let atlas_graphic_status atlas = Option.with_default "gpu_ready" atlas.diagnostic
+
+draw_coin : Atlas -> Coin ->{} Unit
+let draw_coin atlas coin =
+  if not coin.collected then
+    match (atlas.gpu_image, atlas.coin_quad) with
+    | (Some img, Some quad) ->
+      Graphics.set_color 1.0 1.0 1.0 1.0
+      Graphics.draw_quad
+        (Resource.value img)
+        (Resource.value quad)
+        (coin.x - 16.0)
+        (coin.y - 16.0)
+        0.0
+        2.0
+        2.0
+    | _ ->
+      Graphics.set_color 0.98 0.82 0.22 1.0
+      Graphics.circle "fill" coin.x coin.y 12.0
+
+draw_playing : Atlas -> GameState ->{} Unit
+let draw_playing atlas state =
+  Graphics.set_background_color 0.07 0.09 0.16 1.0
+  Graphics.clear ()
+  Graphics.set_color 0.16 0.2 0.32 1.0
+  Graphics.rectangle
+    "line"
+    12.0
+    44.0
+    (Int.to_float state.width - 24.0)
+    (Int.to_float state.height - 56.0)
+  List.each_effect (draw_coin atlas) state.coins
+  match (atlas.gpu_image, atlas.player_quad) with
+  | (Some img, Some quad) ->
+    Graphics.set_color 1.0 1.0 1.0 1.0
+    Graphics.draw_quad
+      (Resource.value img)
+      (Resource.value quad)
+      (state.player_x - 16.0)
+      (state.player_y - 16.0)
+      0.0
+      2.0
+      2.0
+  | _ ->
+    Graphics.set_color 0.25 0.85 0.95 1.0
+    Graphics.rectangle "fill" (state.player_x - 14.0) (state.player_y - 14.0) 28.0 28.0
+  Graphics.set_color 0.95 0.96 1.0 1.0
+  Graphics.print_text
+    ("Score: "
+      ++ show state.score
+      ++ "  Left: "
+      ++ show (State.remaining_coins state.coins)
+      ++ "  [P] Pause  [R] Restart")
+    16.0
+    14.0
+
+draw_overlay : Float -> Float -> Float -> String -> GameState ->{} Unit
+let draw_overlay br bg bb message state =
+  Graphics.set_background_color br bg bb 1.0
+  Graphics.clear ()
+  Graphics.set_color 0.95 0.96 1.0 1.0
+  Graphics.printf_text
+    message
+    0.0
+    (Int.to_float state.height * 0.45)
+    (Int.to_float state.width)
+    "center"
+  Graphics.print_text
+    ("Score: "
+      ++ show state.score
+      ++ "  Viewport: "
+      ++ show state.width
+      ++ "x"
+      ++ show state.height)
+    16.0
+    14.0
+
+/// Strictly synchronous frame renderer: records exact ordered stages and
+/// emits `love.graphics` draw calls in identical order when a window exists.
+draw_frame : Atlas -> GameState ->{} Unit
+let draw_frame atlas state =
+  let has_gfx = Graphics.is_created ()
+  match state.screen with
+  | Title ->
+    Ref.set atlas.draw_order ["clear", "title", "hud"]
+    if has_gfx then draw_overlay 0.07 0.09 0.16 (state.stage_name ++ "\nPress ENTER to Start") state
+  | Playing ->
+    Ref.set atlas.draw_order ["clear", "world", "collectibles", "player", "hud"]
+    if has_gfx then draw_playing atlas state
+  | Paused ->
+    Ref.set atlas.draw_order ["clear", "world", "pause_overlay", "hud"]
+    if has_gfx then draw_overlay 0.05 0.06 0.12 "PAUSED - Press P to Resume, R to Restart" state
+  | Victory ->
+    Ref.set atlas.draw_order ["clear", "victory", "hud"]
+    if has_gfx then
+      draw_overlay
+        0.06
+        0.14
+        0.12
+        ("STAGE CLEAR! Score: " ++ show state.score ++ " - Press ENTER or R to Replay")
+        state
+
+/// Returns the ordered stage list emitted by the most recent `draw_frame`.
+last_draw_order : Atlas ->{} List String
+let last_draw_order atlas = Ref.get atlas.draw_order

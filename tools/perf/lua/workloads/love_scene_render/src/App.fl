@@ -1,0 +1,82 @@
+// Benchmark W4: LÖVE-style scene with separated simulation vs alpha/state-sensitive
+// render submission and scene/reload churn (#840).
+module App exposing (bench_love_render, bench_love_sim, main)
+
+import EqHash
+import HashMap
+
+// Simulation phase: entity spawn/despawn bursts + mid-run scene reload churn.
+sim_entity :
+  Int ->
+  Int ->
+  Int ->
+  Int ->
+  Int ->
+  HashMap.HashMap EqHash.Canonical Int Int ->
+  (Int, HashMap.HashMap EqHash.Canonical Int Int)
+let rec sim_entity e count frame seed acc pool =
+  if e >= count then
+    (acc, pool)
+  else
+    let id = (frame * 17 + e * 7 + seed) % 96
+    let action = (frame + e) % 6
+    if action == 5 then
+      let old = Option.with_default 0 (HashMap.get id pool)
+      sim_entity (e + 1) count frame seed (acc + old) (HashMap.remove id pool)
+    else
+      let prev = Option.with_default 1 (HashMap.get id pool)
+      let pos = (prev + e * 3 + frame + seed) % 1024
+      sim_entity (e + 1) count frame seed (acc + pos) (HashMap.insert id pos pool)
+
+sim_frames : Int -> Int -> Int -> Int -> HashMap.HashMap EqHash.Canonical Int Int -> Int
+let rec sim_frames frame total seed acc pool =
+  if frame >= total then
+    acc + HashMap.size pool
+  else
+    // Mid-run scene reload churn every 20 frames.
+    let active_pool = if frame > 0 && frame % 20 == 0 then HashMap.empty else pool
+    let (next_acc, next_pool) = sim_entity 0 48 frame seed acc active_pool
+    sim_frames (frame + 1) total seed next_acc next_pool
+
+@export "bench_love_sim"
+bench_love_sim : Int -> Int -> Int
+let bench_love_sim frames seed = sim_frames 0 frames seed 0 HashMap.empty
+
+// Separated alpha/state-sensitive render submission phase (CPU submission only, never GPU time).
+// Groups opaque vs translucent passes and tracks exact blend/shader/texture switches + draw calls.
+render_items : Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int -> (Int, Int, Int, Int)
+let rec render_items i count frame seed prev_blend prev_shader switches acc =
+  if i >= count then
+    (prev_blend, prev_shader, switches, acc)
+  else
+    // First half opaque (blend=0), second half alpha-blended (blend=1 or additive=2).
+    let is_alpha = i >= (count / 2)
+    let blend = if not is_alpha then 0 else if (i + frame) % 3 == 0 then 2 else 1
+    let shader = if is_alpha then (i + seed) % 2 + 1 else 0
+    let sw_b = if blend == prev_blend then 0 else 1
+    let sw_s = if shader == prev_shader then 0 else 1
+    let draw_weight = if is_alpha then (count - i) else i
+    render_items
+      (i + 1)
+      count
+      frame
+      seed
+      blend
+      shader
+      (switches + sw_b + sw_s)
+      (acc + draw_weight + blend * 5 + shader * 11)
+
+render_frames : Int -> Int -> Int -> Int -> Int -> Int -> Int -> Int
+let rec render_frames frame total seed prev_blend prev_shader switches acc =
+  if frame >= total then
+    acc + switches * 31
+  else
+    let (nb, ns, nsw, nacc) = render_items 0 64 frame seed prev_blend prev_shader switches acc
+    render_frames (frame + 1) total seed nb ns nsw nacc
+
+@export "bench_love_render"
+bench_love_render : Int -> Int -> Int
+let bench_love_render frames seed = render_frames 0 frames seed (-1) (-1) 0 0
+
+main : Unit
+let main = ()

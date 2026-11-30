@@ -1,0 +1,420 @@
+/// Reviewed LÖVE 11.5 `love.graphics` bindings.
+///
+/// Main-thread contract:
+/// All `love.graphics` calls MUST run on the LÖVE main thread and only when
+/// an active graphics window/context has been created (`is_created () == true`).
+/// Calling `require_graphics`, `require_feature`, or the checked constructors
+/// (`try_new_image`, `try_new_quad`, `try_new_canvas`) returns an explicit
+/// `GraphicsError` instead of an unmapped host crash when running headless or
+/// when a hardware capability is unsupported.
+@when "lua && love"
+module Love.Graphics exposing (
+  Image,
+  Quad,
+  Canvas,
+  Font,
+  SpriteBatch,
+  Mesh,
+  GraphicsStats,
+  GraphicsError(..),
+  is_created,
+  is_active,
+  get_supported,
+  get_stats,
+  flush_batch,
+  set_blend_mode,
+  get_blend_mode,
+  require_graphics,
+  require_feature,
+  get_dimensions,
+  get_width,
+  get_height,
+  set_background_color,
+  set_color,
+  clear,
+  rectangle,
+  circle,
+  line,
+  print_text,
+  printf_text,
+  push,
+  pop,
+  translate,
+  scale,
+  rotate,
+  origin,
+  new_image,
+  new_image_from_data,
+  try_new_image_from_data,
+  new_quad,
+  try_new_quad,
+  new_canvas,
+  try_new_canvas,
+  new_sprite_batch,
+  try_new_sprite_batch,
+  new_mesh_quads,
+  try_new_mesh_quads,
+  draw_image,
+  draw_quad,
+  draw_sprite_batch,
+  draw_mesh,
+  release_image,
+  release_quad,
+  release_canvas,
+  release_font,
+  release_sprite_batch,
+  release_mesh,
+)
+
+import Love.Image exposing (ImageData)
+
+/// Opaque LÖVE 11.5 `Image` (GPU texture, main-thread only).
+type Image
+
+/// Opaque LÖVE 11.5 `Quad` (texture atlas sub-rectangle, main-thread only).
+type Quad
+
+/// Opaque LÖVE 11.5 `Canvas` (off-screen render target, main-thread only).
+type Canvas
+
+/// Opaque LÖVE 11.5 `Font` (main-thread only).
+type Font
+
+/// Opaque LÖVE 11.5 `SpriteBatch` (persistent vertex buffer for atlas quads, main-thread only).
+type SpriteBatch
+
+/// Opaque LÖVE 11.5 `Mesh` (persistent custom vertex buffer, main-thread only).
+type Mesh
+
+/// CPU-side submission counters from `love.graphics.getStats` (reusing a single Lua table).
+/// Note: `drawcalls` and `drawcallsbatched` measure CPU render submission only, never GPU frame time.
+type alias GraphicsStats = {
+  drawcalls : Int
+  drawcallsbatched : Int
+  canvasswitches : Int
+  shaderswitches : Int
+  texturememory : Int
+  images : Int
+  canvases : Int
+  fonts : Int
+}
+
+/// Explicit graphics capability or context error.
+type GraphicsError =
+  | NoGraphicsContext String
+  | UnsupportedCapability String
+  | GraphicsHostFailure String
+
+foreign module inline """
+local _love_reused_stats = {}
+
+local function _love_gfx_supported(feature)
+  if not (love and love.graphics and love.graphics.isCreated and love.graphics.isCreated()) then
+    return false
+  end
+  local sup = love.graphics.getSupported()
+  return sup ~= nil and sup[feature] == true
+end
+
+local function _love_gfx_stats_tuple()
+  if not (love and love.graphics and love.graphics.isCreated and love.graphics.isCreated()) then
+    return 0, 0, 0, 0, 0, 0, 0, 0
+  end
+  local s = love.graphics.getStats(_love_reused_stats)
+  return s.drawcalls or 0,
+    s.drawcallsbatched or 0,
+    s.canvasswitches or 0,
+    s.shaderswitches or 0,
+    s.texturememory or 0,
+    s.images or 0,
+    s.canvases or 0,
+    s.fonts or 0
+end
+
+local function _love_new_mesh_quads(vertex_count, usage)
+  local count = vertex_count > 4 and vertex_count or 4
+  return love.graphics.newMesh(count, "triangles", usage or "dynamic")
+end
+"""
+
+/// Whether LÖVE has created an OpenGL/graphics context on the main thread.
+is_created : Unit ->{} Bool
+foreign is_created from global "love.graphics.isCreated"
+  arity 0
+
+/// Whether drawing is currently active (window exists and is not minimized).
+is_active : Unit ->{} Bool
+foreign is_active from global "love.graphics.isActive"
+  arity 0
+
+/// Checks whether a LÖVE 11.5 graphics feature (such as `"glsl3"`, `"npot"`,
+/// `"multicanvas"`, `"instancing"`, `"fullnpot"`) is supported on this host.
+get_supported : String ->{} Bool
+foreign get_supported from inline "_love_gfx_supported"
+  arity 1
+
+raw_stats_tuple : Unit ->{} (Int, Int, Int, Int, Int, Int, Int, Int)
+foreign raw_stats_tuple from inline "_love_gfx_stats_tuple"
+  arity 0
+  returns multi
+
+/// Reads LÖVE 11.5 CPU submission statistics while reusing one Lua table (zero
+/// per-frame table churn). Returns all-zero counters when headless (`is_created () == false`).
+get_stats : Unit ->{} GraphicsStats
+let get_stats () =
+  let (dc, dcb, cs, ss, tm, im, cv, fn_) = raw_stats_tuple ()
+  {
+    drawcalls = dc
+    drawcallsbatched = dcb
+    canvasswitches = cs
+    shaderswitches = ss
+    texturememory = tm
+    images = im
+    canvases = cv
+    fonts = fn_
+  }
+
+/// Explicitly flushes LÖVE's internal automatic draw batch. Main-thread only.
+flush_batch : Unit ->{} Unit
+foreign flush_batch from global "love.graphics.flushBatch"
+  arity 0
+
+/// Sets the active blend mode (`"alpha"`, `"add"`, `"subtract"`, `"multiply"`, `"replace"`, `"screen"`).
+set_blend_mode : String ->{} Unit
+foreign set_blend_mode from global "love.graphics.setBlendMode"
+  arity 1
+
+/// Reads the active blend mode name.
+get_blend_mode : Unit ->{} String
+foreign get_blend_mode from global "love.graphics.getBlendMode"
+  arity 0
+
+/// Verifies that an active main-thread graphics context exists.
+require_graphics : Unit ->{} Result GraphicsError Unit
+let require_graphics () =
+  if is_created () then
+    Ok ()
+  else
+    Err
+      (NoGraphicsContext
+        "love.graphics requires a created window/graphics context on the main thread (headless mode has `t.window = false`)")
+
+/// Verifies that an active graphics context exists and supports `feature`.
+require_feature : String ->{} Result GraphicsError Unit
+let require_feature feature =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () ->
+    if get_supported feature then
+      Ok ()
+    else
+      Err
+        (UnsupportedCapability
+          ("LÖVE 11.5 graphics capability `" ++ feature ++ "` is not supported by this host"))
+
+/// Current drawable window dimensions `(width, height)` in pixels.
+get_dimensions : Unit ->{} (Int, Int)
+foreign get_dimensions from global "love.graphics.getDimensions"
+  arity 0
+  returns multi
+
+/// Current drawable width in pixels.
+get_width : Unit ->{} Int
+foreign get_width from global "love.graphics.getWidth"
+  arity 0
+
+/// Current drawable height in pixels.
+get_height : Unit ->{} Int
+foreign get_height from global "love.graphics.getHeight"
+  arity 0
+
+/// Sets the RGBA background clear color (`0.0..1.0`). Main-thread only.
+set_background_color : Float -> Float -> Float -> Float ->{} Unit
+foreign set_background_color from global "love.graphics.setBackgroundColor"
+  arity 4
+
+/// Sets the active RGBA draw color (`0.0..1.0`). Main-thread only.
+set_color : Float -> Float -> Float -> Float ->{} Unit
+foreign set_color from global "love.graphics.setColor"
+  arity 4
+
+/// Clears the active render target to the background color. Main-thread only.
+clear : Unit ->{} Unit
+foreign clear from global "love.graphics.clear"
+  arity 0
+
+/// Draws a rectangle (`mode` is `"fill"` or `"line"`). Main-thread only.
+rectangle : String -> Float -> Float -> Float -> Float ->{} Unit
+foreign rectangle from global "love.graphics.rectangle"
+  arity 5
+
+/// Draws a circle (`mode` is `"fill"` or `"line"`). Main-thread only.
+circle : String -> Float -> Float -> Float ->{} Unit
+foreign circle from global "love.graphics.circle"
+  arity 4
+
+/// Draws a line segment from `(x1, y1)` to `(x2, y2)`. Main-thread only.
+line : Float -> Float -> Float -> Float ->{} Unit
+foreign line from global "love.graphics.line"
+  arity 4
+
+/// Draws text at `(x, y)`. Main-thread only.
+print_text : String -> Float -> Float ->{} Unit
+foreign print_text from global "love.graphics.print"
+  arity 3
+
+/// Draws wrapped/aligned text (`align`: `"left"`, `"center"`, `"right"`).
+printf_text : String -> Float -> Float -> Float -> String ->{} Unit
+foreign printf_text from global "love.graphics.printf"
+  arity 5
+
+/// Pushes the current transform state onto the graphics stack. Main-thread only.
+push : Unit ->{} Unit
+foreign push from global "love.graphics.push"
+  arity 0
+
+/// Pops the top transform state from the graphics stack. Main-thread only.
+pop : Unit ->{} Unit
+foreign pop from global "love.graphics.pop"
+  arity 0
+
+/// Translates the coordinate system by `(dx, dy)`. Main-thread only.
+translate : Float -> Float ->{} Unit
+foreign translate from global "love.graphics.translate"
+  arity 2
+
+/// Scales the coordinate system by `(sx, sy)`. Main-thread only.
+scale : Float -> Float ->{} Unit
+foreign scale from global "love.graphics.scale"
+  arity 2
+
+/// Rotates the coordinate system by `radians`. Main-thread only.
+rotate : Float ->{} Unit
+foreign rotate from global "love.graphics.rotate"
+  arity 1
+
+/// Resets the current coordinate transform to identity. Main-thread only.
+origin : Unit ->{} Unit
+foreign origin from global "love.graphics.origin"
+  arity 0
+
+/// Loads an `Image` from a case-correct LÖVE filesystem path. Main-thread only.
+new_image : String ->{} Image
+foreign new_image from global "love.graphics.newImage"
+  arity 1
+
+/// Uploads a CPU `ImageData` buffer to a GPU `Image`. Main-thread only.
+new_image_from_data : ImageData ->{} Image
+foreign new_image_from_data from global "love.graphics.newImage"
+  arity 1
+
+/// Checked variant of `new_image_from_data` diagnosing missing graphics context.
+try_new_image_from_data : ImageData ->{} Result GraphicsError Image
+let try_new_image_from_data data =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () -> Ok (new_image_from_data data)
+
+/// Creates a texture atlas `Quad` (`x, y, w, h, sw, sh`). Main-thread only.
+new_quad : Float -> Float -> Float -> Float -> Float -> Float ->{} Quad
+foreign new_quad from global "love.graphics.newQuad"
+  arity 6
+
+/// Checked variant of `new_quad` diagnosing missing graphics context.
+try_new_quad : Float -> Float -> Float -> Float -> Float -> Float ->{} Result GraphicsError Quad
+let try_new_quad x y w h sw sh =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () -> Ok (new_quad x y w h sw sh)
+
+/// Allocates an off-screen `Canvas` of `(width, height)`. Main-thread only.
+new_canvas : Int -> Int ->{} Canvas
+foreign new_canvas from global "love.graphics.newCanvas"
+  arity 2
+
+/// Checked variant of `new_canvas` diagnosing missing graphics context.
+try_new_canvas : Int -> Int ->{} Result GraphicsError Canvas
+let try_new_canvas width height =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () -> Ok (new_canvas width height)
+
+/// Allocates a persistent `SpriteBatch` over `image` with `max_sprites` capacity and `usage` (`"dynamic"`, `"static"`, `"stream"`).
+new_sprite_batch : Image -> Int -> String ->{} SpriteBatch
+foreign new_sprite_batch from global "love.graphics.newSpriteBatch"
+  arity 3
+
+/// Checked variant of `new_sprite_batch` diagnosing missing graphics context.
+try_new_sprite_batch : Image -> Int -> String ->{} Result GraphicsError SpriteBatch
+let try_new_sprite_batch image max_sprites usage =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () -> Ok (new_sprite_batch image max_sprites usage)
+
+/// Allocates a triangle `Mesh` with `vertex_count` vertices and `usage` (`"dynamic"`, `"static"`, `"stream"`).
+new_mesh_quads : Int -> String ->{} Mesh
+foreign new_mesh_quads from inline "_love_new_mesh_quads"
+  arity 2
+
+/// Checked variant of `new_mesh_quads` diagnosing missing graphics context.
+try_new_mesh_quads : Int -> String ->{} Result GraphicsError Mesh
+let try_new_mesh_quads vertex_count usage =
+  match require_graphics () with
+  | Err e -> Err e
+  | Ok () -> Ok (new_mesh_quads vertex_count usage)
+
+/// Draws an `Image` at `(x, y)` with rotation `r` and scale `(sx, sy)`.
+draw_image : Image -> Float -> Float -> Float -> Float -> Float ->{} Unit
+foreign draw_image from global "love.graphics.draw"
+  arity 6
+
+/// Draws a `Quad` sub-region of an atlas `Image` at `(x, y)` with rotation and scale.
+draw_quad : Image -> Quad -> Float -> Float -> Float -> Float -> Float ->{} Unit
+foreign draw_quad from global "love.graphics.draw"
+  arity 7
+
+/// Draws a populated `SpriteBatch` at `(x, y)` with rotation `r` and scale `(sx, sy)`.
+draw_sprite_batch : SpriteBatch -> Float -> Float -> Float -> Float -> Float ->{} Unit
+foreign draw_sprite_batch from global "love.graphics.draw"
+  arity 6
+
+/// Draws a `Mesh` at `(x, y)` with rotation `r` and scale `(sx, sy)`.
+draw_mesh : Mesh -> Float -> Float -> Float -> Float -> Float ->{} Unit
+foreign draw_mesh from global "love.graphics.draw"
+  arity 6
+
+/// Explicitly releases a GPU `Image`. Main-thread only.
+release_image : Image ->{} Unit
+foreign release_image from global "release"
+  arity 1
+  this
+
+/// Explicitly releases a `Quad`. Main-thread only.
+release_quad : Quad ->{} Unit
+foreign release_quad from global "release"
+  arity 1
+  this
+
+/// Explicitly releases a `Canvas`. Main-thread only.
+release_canvas : Canvas ->{} Unit
+foreign release_canvas from global "release"
+  arity 1
+  this
+
+/// Explicitly releases a `Font`. Main-thread only.
+release_font : Font ->{} Unit
+foreign release_font from global "release"
+  arity 1
+  this
+
+/// Explicitly releases a `SpriteBatch`. Main-thread only.
+release_sprite_batch : SpriteBatch ->{} Unit
+foreign release_sprite_batch from global "release"
+  arity 1
+  this
+
+/// Explicitly releases a `Mesh`. Main-thread only.
+release_mesh : Mesh ->{} Unit
+foreign release_mesh from global "release"
+  arity 1
+  this

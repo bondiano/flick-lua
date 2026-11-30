@@ -1,0 +1,143 @@
+/// World of Warcraft combat-lockdown guards, Midnight secret-value predicates,
+/// and API security/provenance metadata.
+///
+/// Ordinary Flick Lua is never accepted as a Blizzard secure restricted
+/// snippet, and secret-bearing host values stay wrapped in `SecretValue` until
+/// explicitly checked via `issecretvalue` / `canaccessvalue`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Security exposing (
+  CombatLockdownError(..),
+  SecretAccessError(..),
+  SecretValue,
+  SecurityClass(..),
+  can_access_secrets,
+  can_access_table,
+  can_access_value,
+  check_allow_protected_functions,
+  guard_protected,
+  in_chat_lockdown,
+  in_combat_lockdown,
+  is_combat_log_restricted,
+  is_secret_handle,
+  is_secret_table,
+  is_secret_value,
+  unwrap_accessible_bool,
+  unwrap_accessible_string,
+)
+
+/// Opaque handle for a WoW host value that may be a Midnight combat secret.
+/// Cannot be persisted to SavedVariables or coerced without an explicit check.
+type SecretValue
+
+/// Security classification retained alongside curated WoW API bindings.
+type SecurityClass = Public | ProtectedInCombat | SecretBearing | RestrictedSnippetForbidden
+
+/// Raised when a guarded protected UI action is attempted during combat lockdown.
+type error CombatLockdownError = CombatLockdownError String
+
+/// Raised when attempting to unwrap a value that is secret or inaccessible.
+type error SecretAccessError = SecretAccessError String
+
+foreign module inline """
+local function wow_secret_to_string(v)
+  if type(v) == "string" then
+    return v
+  end
+  return nil
+end
+local function wow_secret_to_bool(v)
+  if type(v) == "boolean" then
+    return v
+  end
+  return nil
+end
+"""
+
+/// Returns `true` when WoW combat lockdown currently blocks protected actions.
+in_combat_lockdown : Unit ->{} Bool
+foreign in_combat_lockdown from global "C_RestrictedActions.InCombatLockdown"
+  arity 0
+
+/// Checks whether protected frame operations are currently permitted.
+check_allow_protected_functions : Unit ->{} Bool
+foreign check_allow_protected_functions from global "C_RestrictedActions.CheckAllowProtectedFunctions"
+  arity 0
+
+/// Returns `true` when Blizzard's Midnight combat-log restrictions are active.
+is_combat_log_restricted : Unit ->{} Bool
+foreign is_combat_log_restricted from global "C_CombatLog.IsCombatLogRestricted"
+  arity 0
+
+/// Returns `true` when Midnight chat messaging lockdown is active.
+in_chat_lockdown : Unit ->{} Bool
+foreign in_chat_lockdown from global "C_ChatInfo.InChatMessagingLockdown"
+  arity 0
+
+/// Midnight predicate: `true` if the host value is a secret value.
+is_secret_value : a ->{} Bool
+foreign is_secret_value from global "issecretvalue"
+  arity 1
+
+/// Midnight predicate: `true` if the current tainted path can access the value.
+can_access_value : a ->{} Bool
+foreign can_access_value from global "canaccessvalue"
+  arity 1
+
+/// Midnight predicate: `true` if the current execution path has secret access.
+can_access_secrets : Unit ->{} Bool
+foreign can_access_secrets from global "canaccesssecrets"
+  arity 0
+
+/// Midnight predicate: `true` if the given table is secret-tainted.
+is_secret_table : a ->{} Bool
+foreign is_secret_table from global "issecrettable"
+  arity 1
+
+/// Midnight predicate: `true` if the given table is accessible.
+can_access_table : a ->{} Bool
+foreign can_access_table from global "canaccesstable"
+  arity 1
+
+/// Checks whether a `SecretValue` handle currently holds a secret value.
+is_secret_handle : SecretValue ->{} Bool
+let is_secret_handle v = is_secret_value v
+
+raw_secret_to_string : SecretValue ->{} Option String
+foreign raw_secret_to_string from inline "wow_secret_to_string"
+  arity 1
+  nullable
+
+raw_secret_to_bool : SecretValue ->{} Option Bool
+foreign raw_secret_to_bool from inline "wow_secret_to_bool"
+  arity 1
+  nullable
+
+/// Runs `action` only when combat lockdown is inactive; otherwise fails with
+/// `CombatLockdownError` instead of triggering a Blizzard blocked-action error.
+guard_protected : String -> (Unit ->{} a) ->{; CombatLockdownError} a
+let guard_protected op action =
+  if in_combat_lockdown () then
+    Fail.fail (CombatLockdownError ("blocked during combat lockdown: " ++ op))
+  else
+    action ()
+
+/// Unwraps a `SecretValue` into a plain `String` only after verifying both
+/// `not (is_secret_value v)` and `can_access_value v`.
+unwrap_accessible_string : String -> SecretValue ->{; SecretAccessError} String
+let unwrap_accessible_string label v =
+  if is_secret_value v || not (can_access_value v) then
+    Fail.fail (SecretAccessError ("secret or inaccessible value: " ++ label))
+  else
+    match raw_secret_to_string v with
+    | Some text -> text
+    | None -> Fail.fail (SecretAccessError ("expected string value: " ++ label))
+
+/// Unwraps a `SecretValue` into a plain `Bool` only after verifying access.
+unwrap_accessible_bool : String -> SecretValue ->{; SecretAccessError} Bool
+let unwrap_accessible_bool label v =
+  if is_secret_value v || not (can_access_value v) then
+    Fail.fail (SecretAccessError ("secret or inaccessible value: " ++ label))
+  else
+    match raw_secret_to_bool v with
+    | Some flag -> flag
+    | None -> Fail.fail (SecretAccessError ("expected boolean value: " ++ label))

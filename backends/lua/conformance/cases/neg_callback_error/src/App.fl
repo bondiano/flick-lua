@@ -1,0 +1,21 @@
+// Negative runtime conformance case: uncaught Lua host error inside a callback
+// triggered by dynamic input must source-map back to exact Flick file and line.
+module App exposing (main, run_cb_error)
+
+say : String -> Unit
+foreign pure say from global "print"
+
+boom : String -> String
+foreign pure boom from global "error"
+
+gsub : String -> String -> (String -> String) -> String
+foreign pure gsub from global "string.gsub"
+
+@export "run_cb_error"
+run_cb_error : String -> String
+let run_cb_error s =
+  let _ = say ("entering_cb:" ++ s)
+  gsub s "fail" (fun m -> boom ("host_cb_boom:" ++ m))
+
+main : Unit
+let main = ()

@@ -1,0 +1,283 @@
+/// Opt-in, capacity-bounded UI and scratch pools with explicit ownership,
+/// release policies, and reentrancy guards.
+///
+/// Design contracts:
+/// - Pools are strictly opt-in; nothing silently shares mutable state.
+/// - Every `PoolLease` owns its checked-out handle exclusively and supports
+///   idempotent `release` (or automatic `Scope` release via `acquire_scoped`).
+/// - Nested/reentrant callbacks NEVER corrupt an in-use pooled object or
+///   scratch buffer: `ScratchPool` detects active borrows and either allocates
+///   an isolated fresh instance (`AllocateFresh`) or fails deterministically
+///   (`RejectReentrant`).
+/// - Reset callbacks clear only accessible non-secret fields; `SecretValue`
+///   payloads are never compared or inspected automatically, and retained
+///   callbacks/payloads are never overwritten by pooled resets.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Pool exposing (
+  CapacityExhausted(..),
+  Pool,
+  PoolLease,
+  PoolStats,
+  ReentrantBorrow(..),
+  ReentrancyPolicy(..),
+  ReleasePolicy(..),
+  ScratchPool,
+  acquire,
+  acquire_scoped,
+  clear_idle,
+  create_pool,
+  create_scratch_pool,
+  lease_value,
+  pool_stats,
+  release,
+  scratch_stats,
+  with_scratch,
+)
+
+import List
+import Ref
+import Scope
+
+/// What happens to an object when returned to a `Pool`.
+type ReleasePolicy =
+  /// Reset and return to the idle freelist when `idle < capacity`.
+  | ResetAndRecycle
+  /// Reset and drop if the pool is already at or above capacity.
+  | DropAboveCapacity
+
+/// Policy when `with_scratch` is entered reentrantly while the primary scratch
+/// slot is already borrowed by an enclosing frame/callback.
+type ReentrancyPolicy =
+  /// Allocate an isolated fresh scratch value for the nested call so the outer
+  /// caller's in-use scratch state is never corrupted.
+  | AllocateFresh
+  /// Fail deterministically with `ReentrantBorrow` instead of allocating.
+  | RejectReentrant
+
+/// Raised when `acquire` is called while `in_use >= capacity`.
+type error CapacityExhausted = CapacityExhausted String
+
+/// Raised when `with_scratch` is entered reentrantly under `RejectReentrant`.
+type error ReentrantBorrow = ReentrantBorrow String
+
+/// Observable counters for pool utilization and reentrancy behavior.
+type alias PoolStats = {
+  capacity : Int
+  in_use : Int
+  idle : Int
+  created : Int
+  recycled : Int
+  fresh_reentrant : Int
+  dropped : Int
+}
+
+/// Capacity-bounded opt-in pool of reusable UI widgets or host objects.
+type alias Pool a = {
+  name : String
+  capacity : Int
+  factory : Unit ->{} a
+  reset : a ->{} Unit
+  release_policy : ReleasePolicy
+  idle : Ref (List a)
+  in_use : Ref Int
+  created : Ref Int
+  recycled : Ref Int
+  dropped : Ref Int
+  next_id : Ref Int
+}
+
+/// Exclusive ownership handle for one checked-out pooled object.
+type alias PoolLease a = {
+  id : Int
+  pool : Pool a
+  value : a
+  active : Ref Bool
+}
+
+/// Creates a capacity-bounded opt-in object/UI pool.
+create_pool : String -> Int -> ReleasePolicy -> (Unit ->{} a) -> (a ->{} Unit) ->{} Pool a
+let create_pool name capacity release_policy factory reset = {
+  name = name
+  capacity = if capacity < 1 then 1 else capacity
+  factory = factory
+  reset = reset
+  release_policy = release_policy
+  idle = Ref.make []
+  in_use = Ref.make 0
+  created = Ref.make 0
+  recycled = Ref.make 0
+  dropped = Ref.make 0
+  next_id = Ref.make 0
+}
+
+/// Returns the borrowed value owned by `lease`.
+lease_value : PoolLease a -> a
+let lease_value lease = lease.value
+
+/// Reads current utilization metrics for `pool`.
+pool_stats : Pool a ->{} PoolStats
+let pool_stats pool = {
+  capacity = pool.capacity
+  in_use = Ref.get pool.in_use
+  idle = List.length (Ref.get pool.idle)
+  created = Ref.get pool.created
+  recycled = Ref.get pool.recycled
+  fresh_reentrant = 0
+  dropped = Ref.get pool.dropped
+}
+
+/// Acquires an exclusive `PoolLease` from `pool`, reusing an idle object when
+/// available or creating a new one while `in_use < capacity`.
+/// Fails with `CapacityExhausted` if `in_use >= capacity`.
+acquire : Pool a ->{; CapacityExhausted} PoolLease a
+let acquire pool =
+  let current_use = Ref.get pool.in_use
+  if current_use >= pool.capacity then
+    Fail.fail (CapacityExhausted ("pool exhausted: " ++ pool.name))
+  else
+    let item =
+      match Ref.get pool.idle with
+      | [head, ...tail] ->
+        Ref.set pool.idle tail
+        Ref.update pool.recycled (fun n -> n + 1)
+        head
+      | [] ->
+        Ref.update pool.created (fun n -> n + 1)
+        pool.factory ()
+    Ref.set pool.in_use (current_use + 1)
+    let id = Ref.get pool.next_id + 1
+    Ref.set pool.next_id id
+    {
+      id = id
+      pool = pool
+      value = item
+      active = Ref.make true
+    }
+
+/// Idempotently resets and returns `lease` to its pool. Double-release is a
+/// no-op so retained or duplicate cleanup paths never corrupt the idle list.
+release : PoolLease a ->{} Unit
+let release lease =
+  if Ref.get lease.active then
+    Ref.set lease.active false
+    Ref.update lease.pool.in_use (fun n -> if n > 0 then n - 1 else 0)
+    lease.pool.reset lease.value
+    let current_idle = Ref.get lease.pool.idle
+    let keep =
+      match lease.pool.release_policy with
+      | ResetAndRecycle -> List.length current_idle < lease.pool.capacity
+      | DropAboveCapacity ->
+        List.length current_idle + Ref.get lease.pool.in_use < lease.pool.capacity
+    if keep then
+      Ref.set lease.pool.idle ([lease.value] ++ current_idle)
+    else
+      Ref.update lease.pool.dropped (fun n -> n + 1)
+  else
+    ()
+
+/// Acquires a pooled object and guarantees idempotent `release` on `Scope` exit.
+acquire_scoped : Pool a ->{Scope s; CapacityExhausted} PoolLease a
+let acquire_scoped pool =
+  let lease = acquire pool
+  Scope.defer (fun _ -> release lease)
+  lease
+
+/// Drops all currently idle entries from `pool` without touching active leases.
+clear_idle : Pool a ->{} Unit
+let clear_idle pool =
+  let count = List.length (Ref.get pool.idle)
+  Ref.set pool.idle []
+  Ref.update pool.dropped (fun n -> n + count)
+
+/// Reentrancy-safe scratch buffer pool that prevents nested callbacks from
+/// sharing or corrupting one mutable scratch object simultaneously.
+type alias ScratchPool a = {
+  name : String
+  policy : ReentrancyPolicy
+  factory : Unit ->{} a
+  reset : a ->{} Unit
+  primary : Ref (Option a)
+  primary_borrowed : Ref Bool
+  in_use : Ref Int
+  created : Ref Int
+  recycled : Ref Int
+  fresh_reentrant : Ref Int
+  dropped : Ref Int
+}
+
+/// Creates a reentrancy-guarded scratch pool with explicit nested-borrow `policy`.
+create_scratch_pool :
+  String -> ReentrancyPolicy -> (Unit ->{} a) -> (a ->{} Unit) ->{} ScratchPool a
+let create_scratch_pool name policy factory reset = {
+  name = name
+  policy = policy
+  factory = factory
+  reset = reset
+  primary = Ref.make None
+  primary_borrowed = Ref.make false
+  in_use = Ref.make 0
+  created = Ref.make 0
+  recycled = Ref.make 0
+  fresh_reentrant = Ref.make 0
+  dropped = Ref.make 0
+}
+
+/// Reads utilization and reentrancy statistics for `sp`.
+scratch_stats : ScratchPool a ->{} PoolStats
+let scratch_stats sp = {
+  capacity = 1
+  in_use = Ref.get sp.in_use
+  idle =
+    match Ref.get sp.primary with
+    | Some _ -> if Ref.get sp.primary_borrowed then 0 else 1
+    | None -> 0
+  created = Ref.get sp.created
+  recycled = Ref.get sp.recycled
+  fresh_reentrant = Ref.get sp.fresh_reentrant
+  dropped = Ref.get sp.dropped
+}
+
+/// Runs `action` with an exclusively borrowed scratch object, guaranteeing
+/// reset and release via `Scope.defer` even on failure.
+/// If entered reentrantly while the primary scratch is in use:
+/// - `AllocateFresh` creates an isolated fresh object (never aliasing outer state);
+/// - `RejectReentrant` fails deterministically with `ReentrantBorrow`.
+with_scratch : ScratchPool a -> (a ->{; e} b) ->{; ReentrantBorrow | e} b
+let with_scratch sp action =
+  if not (Ref.get sp.primary_borrowed) then
+    let buf =
+      match Ref.get sp.primary with
+      | Some existing ->
+        Ref.update sp.recycled (fun n -> n + 1)
+        existing
+      | None ->
+        let fresh = sp.factory ()
+        Ref.set sp.primary (Some fresh)
+        Ref.update sp.created (fun n -> n + 1)
+        fresh
+    Ref.set sp.primary_borrowed true
+    Ref.update sp.in_use (fun n -> n + 1)
+    scope {
+      Scope.defer (fun _ ->
+        sp.reset buf
+        Ref.set sp.primary_borrowed false
+        Ref.update sp.in_use (fun n -> if n > 0 then n - 1 else 0)
+      )
+      action buf
+    }
+  else
+    match sp.policy with
+    | RejectReentrant -> Fail.fail (ReentrantBorrow ("reentrant scratch borrow: " ++ sp.name))
+    | AllocateFresh ->
+      let isolated = sp.factory ()
+      Ref.update sp.created (fun n -> n + 1)
+      Ref.update sp.fresh_reentrant (fun n -> n + 1)
+      Ref.update sp.in_use (fun n -> n + 1)
+      scope {
+        Scope.defer (fun _ ->
+          sp.reset isolated
+          Ref.update sp.dropped (fun n -> n + 1)
+          Ref.update sp.in_use (fun n -> if n > 0 then n - 1 else 0)
+        )
+        action isolated
+      }

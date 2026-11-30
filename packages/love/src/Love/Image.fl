@@ -1,0 +1,43 @@
+/// LÖVE 11.5 `love.image` bindings (`ImageData` creation, pixel editing,
+/// dimensions, and explicit release). Safe to use in headless builds.
+@when "lua && love"
+module Love.Image exposing (
+  ImageData,
+  new_image_data,
+  set_pixel,
+  get_width,
+  get_height,
+  release,
+)
+
+/// Opaque LÖVE 11.5 `ImageData` userdata (CPU-side RGBA pixel buffer).
+type ImageData
+
+/// Allocates a blank `width x height` RGBA `ImageData` buffer.
+new_image_data : Int -> Int ->{} ImageData
+foreign new_image_data from global "love.image.newImageData"
+  arity 2
+
+/// Sets pixel `(x, y)` to RGBA components in `[0.0, 1.0]`.
+set_pixel : ImageData -> Int -> Int -> Float -> Float -> Float -> Float ->{} Unit
+foreign set_pixel from global "setPixel"
+  arity 7
+  this
+
+/// Pixel width of `data`.
+get_width : ImageData ->{} Int
+foreign get_width from global "getWidth"
+  arity 1
+  this
+
+/// Pixel height of `data`.
+get_height : ImageData ->{} Int
+foreign get_height from global "getHeight"
+  arity 1
+  this
+
+/// Releases the underlying LÖVE `ImageData` userdata immediately.
+release : ImageData ->{} Unit
+foreign release from global "release"
+  arity 1
+  this

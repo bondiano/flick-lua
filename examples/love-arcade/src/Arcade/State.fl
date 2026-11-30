@@ -1,0 +1,165 @@
+/// Pure gameplay state machine for Flick LÖVE Arcade:
+/// Title / Playing / Paused / Victory screens, player movement, collectibles,
+/// viewport resize clamping, and deterministic stage reset.
+@when "lua && love"
+module Arcade.State exposing (
+  Screen(..),
+  Coin,
+  GameState,
+  initial_state,
+  start_play,
+  toggle_pause,
+  restart_stage,
+  apply_resize,
+  step_game,
+  screen_name,
+  remaining_coins,
+)
+
+import List
+
+/// Active game screen state.
+type Screen = Title | Playing | Paused | Victory
+
+/// One collectible star on the playfield.
+type alias Coin = {
+  id : Int
+  x : Float
+  y : Float
+  collected : Bool
+}
+
+/// Complete game state updated synchronously per frame.
+type alias GameState = {
+  screen : Screen
+  stage_name : String
+  player_x : Float
+  player_y : Float
+  speed : Float
+  width : Int
+  height : Int
+  resize_count : Int
+  restarts : Int
+  score : Int
+  coins : List Coin
+}
+
+/// Human-readable label for the current screen.
+screen_name : Screen -> String
+let screen_name screen =
+  match screen with
+  | Title -> "title"
+  | Playing -> "playing"
+  | Paused -> "paused"
+  | Victory -> "victory"
+
+default_coins : Unit -> List Coin
+let default_coins () = [
+  { id = 1; x = 160.0; y = 200.0; collected = false },
+  { id = 2; x = 280.0; y = 200.0; collected = false },
+  { id = 3; x = 420.0; y = 260.0; collected = false },
+]
+
+/// Constructs the initial title-screen state for `stage_name` and viewport `(width, height)`.
+initial_state : String -> Int -> Int -> GameState
+let initial_state stage_name width height = {
+  screen = Title
+  stage_name = stage_name
+  player_x = 100.0
+  player_y = 200.0
+  speed = 240.0
+  width = width
+  height = height
+  resize_count = 0
+  restarts = 0
+  score = 0
+  coins = default_coins ()
+}
+
+/// Transitions from `Title` (or `Victory`) into active `Playing`.
+start_play : GameState -> GameState
+let start_play state =
+  match state.screen with
+  | Title -> { state with screen = Playing }
+  | Victory -> restart_stage state
+  | _ -> state
+
+/// Toggles between `Playing` and `Paused` without moving the player.
+toggle_pause : GameState -> GameState
+let toggle_pause state =
+  match state.screen with
+  | Playing -> { state with screen = Paused }
+  | Paused -> { state with screen = Playing }
+  | _ -> state
+
+/// Resets player position, score, and collectibles for a fresh stage run.
+restart_stage : GameState -> GameState
+let restart_stage state = {
+  state with
+  screen = Playing
+  player_x = 100.0
+  player_y = 200.0
+  restarts = state.restarts + 1
+  score = 0
+  coins = default_coins ()
+}
+
+clamp_float : Float -> Float -> Float -> Float
+let clamp_float v lo hi = if v < lo then lo else if v > hi then hi else v
+
+/// Updates viewport dimensions and clamps the player inside the new bounds.
+apply_resize : Int -> Int -> GameState -> GameState
+let apply_resize width height state =
+  let max_x = Int.to_float width - 24.0
+  let max_y = Int.to_float height - 24.0
+  {
+    state with
+    width = width
+    height = height
+    resize_count = state.resize_count + 1
+    player_x = clamp_float state.player_x 24.0 max_x
+    player_y = clamp_float state.player_y 24.0 max_y
+  }
+
+/// Counts coins that have not yet been collected.
+remaining_coins : List Coin -> Int
+let rec remaining_coins coins =
+  match coins with
+  | [] -> 0
+  | [c, ...rest] -> (if c.collected then 0 else 1) + remaining_coins rest
+
+/// Advances player movement by `(dx, dy)` over `dt` seconds and resolves
+/// collectible pickups, returning `(next_state, newly_collected_count)`.
+step_game : Float -> Float -> Float -> GameState -> (GameState, Int)
+let step_game dx dy dt state =
+  match state.screen with
+  | Playing ->
+    let max_x = Int.to_float state.width - 24.0
+    let max_y = Int.to_float state.height - 24.0
+    let nx = clamp_float (state.player_x + dx * state.speed * dt) 24.0 max_x
+    let ny = clamp_float (state.player_y + dy * state.speed * dt) 24.0 max_y
+    let pickup_r2 = 34.0 * 34.0
+    let step_coin acc coin =
+      let (out, gained) = acc
+      if coin.collected then
+        ([coin] ++ out, gained)
+      else
+        let ox = nx - coin.x
+        let oy = ny - coin.y
+        if ox * ox + oy * oy <= pickup_r2 then
+          ([{ coin with collected = true }] ++ out, gained + 1)
+        else
+          ([coin] ++ out, gained)
+    let (rev_coins, gained) = List.fold_left step_coin ([], 0) state.coins
+    let updated_coins = List.reverse rev_coins
+    let next_screen = if remaining_coins updated_coins == 0 then Victory else Playing
+    let next = {
+      state with
+      screen = next_screen
+      player_x = nx
+      player_y = ny
+      score = state.score + gained * 100
+      coins = updated_coins
+    }
+    (next, gained)
+  | _ -> (state, 0)

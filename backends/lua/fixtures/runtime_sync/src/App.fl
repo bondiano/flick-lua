@@ -1,0 +1,169 @@
+module App exposing (bench_sync, main)
+
+import Effect
+import Exit
+import Layer
+import Ref
+import Resource
+import Scope
+
+foreign module inline """
+local function host_risky_lua(flag)
+  if flag == "fail" then
+    error("lua_host_boom")
+  end
+  return "ok:" .. flag
+end
+"""
+
+say : String ->{} Unit
+foreign say from global "print"
+
+type error NotFound = NotFound Int
+
+type error BadInput = BadInput String
+
+type error HostErr = HostErr String
+
+map_host_err : String -> HostErr
+let map_host_err msg = HostErr msg
+
+risky_caught : String ->{; HostErr} String
+foreign risky_caught from inline "host_risky_lua"
+  catch map_host_err
+
+service Tag =
+  label : Unit ->{} String
+
+service Counter =
+  next : Unit ->{} Int
+
+// Proved-synchronous nested `provide` + `try` loop (must allocate 0 coroutines).
+bench_sync : Int ->{} Int
+let bench_sync limit =
+  let acc = Ref.make 0
+  let fast_layer = Layer.succeed Tag { label = fun () -> "fast" }
+  loop : Int ->{} Int
+  let rec loop i =
+    if i >= limit then
+      Ref.get acc
+    else
+      let v =
+        try
+          provide fast_layer {
+            let s = Tag.label ()
+            if s == "fast" then i else Fail.fail (NotFound i)
+          }
+        with
+        | NotFound n -> n
+      Ref.update acc (fun cur -> cur + v)
+      loop (i + 1)
+  loop 0
+
+main : Unit ->{} Unit
+let main () =
+  // 1. Cold task construction & repeated execution (never memoized).
+  let runs = Ref.make 0
+  let work = task {
+    Ref.update runs (fun n -> n + 1)
+    Ref.get runs
+  }
+  let before = Ref.get runs
+  let r1 = await work
+  let r2 = await work
+  say ("cold:" ++ show before ++ ":" ++ show r1 ++ ":" ++ show r2)
+  // 2. Typed errors (`try ... with` + guard + pass-through) vs defects (`Effect.die`).
+  let err_caught =
+    try
+      try Fail.fail (NotFound 7) with
+      | NotFound n when n == 0 -> "zero"
+      | BadInput s -> "bad:" ++ s
+    with
+    | NotFound n -> "outer:" ++ show n
+  let die_exit =
+    Effect.exit
+      (task {
+        try Effect.die "boom" with
+        | NotFound _ -> "wrong"
+      })
+  let die_ok = Exit.has_dies die_exit
+  let die_msg =
+    match Exit.find_defect die_exit with
+    | Ok msg -> msg
+    | Err _ -> "missing"
+  let defect_recovered = Effect.catch_defect (fun m -> "caught:" ++ m) (task { Effect.die "zap" })
+  let or_die_exit = Effect.exit (task { Effect.or_die (task { Fail.fail (BadInput "oops") }) })
+  let or_die_is_die = Exit.has_dies or_die_exit && not (Exit.has_fails or_die_exit)
+  say
+    ("errors:"
+      ++ err_caught
+      ++ ":"
+      ++ show die_ok
+      ++ ":"
+      ++ die_msg
+      ++ ":"
+      ++ defect_recovered
+      ++ ":"
+      ++ show or_die_is_die)
+  // 3. LIFO exactly-once cleanup on normal exit and failure (before outer `try`).
+  let log = Ref.make ""
+  let append s = Ref.update log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let _ = scope {
+    let _ = Resource.acquire_release (task { "a" }) (fun x -> append ("rel:" ++ x))
+    Scope.defer (fun ex -> append ("def_b:" ++ show (Exit.is_success ex)))
+    let _ = Resource.acquire_release (task { "c" }) (fun x -> append ("rel:" ++ x))
+    append "body"
+  }
+  let ok_trace = Ref.get log
+  Ref.set log ""
+  let fail_res =
+    try
+      scope {
+        let _ = Resource.acquire_release (task { "x" }) (fun x -> append ("rel:" ++ x))
+        Scope.defer (fun ex -> append ("def_y:" ++ show (Exit.is_success ex)))
+        Effect.ensuring
+          (task { append "ensuring" })
+          (task {
+            append "failing"
+            Fail.fail (NotFound 9)
+          })
+      }
+    with
+    | NotFound n ->
+      append ("caught:" ++ show n)
+      "recovered"
+  say ("scope:" ++ ok_trace ++ "|" ++ Ref.get log ++ ":" ++ fail_res)
+  // 4. Scoped services, nested `provide` (no hoisting), and `Layer.run`/`merge`.
+  let outer_layer = Layer.succeed Tag { label = fun () -> "outer" }
+  let inner_layer = Layer.succeed Tag { label = fun () -> "inner" }
+  let nested =
+    provide outer_layer {
+      let a = Tag.label ()
+      let b = provide inner_layer { Tag.label () }
+      let c = Tag.label ()
+      a ++ "," ++ b ++ "," ++ c
+    }
+  let ctr = Ref.make 10
+  let tag_layer = Layer.succeed Tag { label = fun () -> "layered" }
+  let ctr_layer = Layer.succeed Counter {
+    next = fun () ->
+      Ref.update ctr (fun n -> n + 1)
+      Ref.get ctr
+  }
+  let combined = Layer.merge tag_layer ctr_layer
+  let layered =
+    Layer.run combined (fun () ->
+      let t = Tag.label ()
+      let n1 = Counter.next ()
+      let n2 = Counter.next ()
+      t ++ ":" ++ show n1 ++ ":" ++ show n2
+    )
+  say ("services:" ++ nested ++ "|" ++ layered)
+  // 5. `ForeignMode::Sync` with `catch` converting Lua errors into typed Flick failures.
+  let f_ok =
+    try risky_caught "good" with
+    | HostErr m -> "err:" ++ m
+  let f_err =
+    try risky_caught "fail" with
+    | HostErr m -> "err:" ++ m
+  say ("foreign:" ++ f_ok ++ "|" ++ f_err)

@@ -1,0 +1,4 @@
+tail_abort:42|fin2,fin1,arm:halt:aborted
+control:["a", "b", "c"]|fin2,fin1:cut:cut_here|double_die=true
+lazy:0:41:41:1
+sched:got:m1,got:m2,eof,woke|r9=1|owner=fin:child_done=true|ny_die=true

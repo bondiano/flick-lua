@@ -1,0 +1,402 @@
+/// Loadable World of Warcraft settings/status addon fixture exercising:
+/// - `Wow.Events` scoped subscription ownership, feature toggles, & reentrancy
+/// - `Wow.SavedVars` v1 -> v2 schema migration & plain-data persistence guard
+/// - `Wow.Ui` / `Wow.Frame` status display & combat-lockdown protection
+/// - `Wow.Timer` & `Wow.Slash` lifecycle cleanup
+/// - `Wow.Security` Midnight secret-value preservation
+/// - `Wow.Errors` embedded source-mapped error reporting without `debug`/`io`
+module StatusAddon.Main exposing (
+  active_listeners,
+  cleanup_perf_harness,
+  cleanup_reentrant_test,
+  get_status,
+  init_addon,
+  main,
+  read_perf_metrics,
+  read_player_name,
+  read_reentrant_log,
+  run_reentrant_pool_probe,
+  run_scoped_probe,
+  run_secret_protected_probe,
+  save_now,
+  setup_burst_baseline,
+  setup_burst_optimized,
+  setup_idle_baseline,
+  setup_idle_optimized,
+  setup_reentrant_test,
+  toggle_tracking,
+  trigger_coalesced_burst,
+  trigger_mapped_error,
+  try_protected_show,
+  validate_saved_vars,
+)
+
+import Ref
+import StatusAddon.PerfBench
+import StatusAddon.Settings
+import Wow.Client
+import Wow.Errors
+import Wow.Events
+import Wow.SavedVars
+import Wow.Security
+import Wow.Slash
+import Wow.Timer
+import Wow.Ui
+
+type alias TrackingSubs = {
+  zone_sub : Wow.Events.Subscription
+  world_sub : Wow.Events.Subscription
+  ticker : Wow.Timer.TimerHandle
+}
+
+type alias AddonRuntime = {
+  bus : Wow.Events.EventBus
+  panel : Wow.Ui.StatusPanel
+  settings : Ref StatusAddon.Settings.Settings
+  tracking : Ref (Option TrackingSubs)
+  zone_events : Ref Int
+  load_kind : Ref String
+  slash : Ref (Option Wow.Slash.SlashCommand)
+}
+
+type alias ReentrantState = {
+  log : Ref String
+  s2 : Wow.Events.Subscription
+  s3 : Ref (Option Wow.Events.Subscription)
+}
+
+format_status : AddonRuntime ->{} String
+let format_status rt =
+  let s = Ref.get rt.settings
+  let zone = if s.show_zone then Wow.Client.zone_text () else "hidden"
+  let mode = if s.enabled then "ON" else "OFF"
+  let count = Ref.get rt.zone_events
+  let load_state = Ref.get rt.load_kind
+  "["
+    ++ s.title_prefix
+    ++ "] "
+    ++ mode
+    ++ " zone="
+    ++ zone
+    ++ " events="
+    ++ show count
+    ++ " load="
+    ++ load_state
+
+refresh_panel : AddonRuntime ->{} Unit
+let refresh_panel rt = Wow.Ui.set_status_text rt.panel (format_status rt)
+
+stop_tracking : AddonRuntime ->{} Unit
+let stop_tracking rt =
+  match Ref.get rt.tracking with
+  | None -> ()
+  | Some subs ->
+    Wow.Events.unsubscribe subs.zone_sub
+    Wow.Events.unsubscribe subs.world_sub
+    Wow.Timer.cancel subs.ticker
+    Ref.set rt.tracking None
+
+start_tracking : AddonRuntime ->{} Unit
+let start_tracking rt =
+  stop_tracking rt
+  let zone_sub =
+    Wow.Events.subscribe rt.bus "ZONE_CHANGED_NEW_AREA" (fun _ _ _ ->
+      Ref.update rt.zone_events (fun n -> n + 1)
+      refresh_panel rt
+    )
+  let world_sub =
+    Wow.Events.subscribe rt.bus "PLAYER_ENTERING_WORLD" (fun _ _ _ -> refresh_panel rt)
+  let ticker = Wow.Timer.new_ticker 5.0 (fun () -> refresh_panel rt) None
+  let subs = { zone_sub = zone_sub; world_sub = world_sub; ticker = ticker }
+  Ref.set rt.tracking (Some subs)
+
+apply_enabled : AddonRuntime -> Bool ->{} Unit
+let apply_enabled rt enabled =
+  let cur = Ref.get rt.settings
+  let updated = {
+    enabled = enabled
+    show_zone = cur.show_zone
+    alert_threshold = cur.alert_threshold
+    title_prefix = cur.title_prefix
+  }
+  Ref.set rt.settings updated
+  if enabled then start_tracking rt else stop_tracking rt
+  let _ = StatusAddon.Settings.save_settings updated
+  refresh_panel rt
+
+format_sv_error : Wow.SavedVars.SavedVarError -> String
+let format_sv_error err =
+  match err with
+  | Wow.SavedVars.UnsafeValue msg -> "unsafe:" ++ msg
+  | Wow.SavedVars.FutureSchemaVersion got expected -> "future:" ++ show got ++ ">" ++ show expected
+  | Wow.SavedVars.MigrationFailed ver msg -> "migration(" ++ show ver ++ "):" ++ msg
+  | Wow.SavedVars.DecodeFailed msg -> "decode:" ++ msg
+
+handle_addon_loaded : AddonRuntime -> Option String ->{} Unit
+let handle_addon_loaded rt loaded =
+  let expected = Wow.Errors.addon_name ()
+  let matches =
+    match loaded with
+    | Some name -> name == expected
+    | None -> false
+  if matches then
+    match StatusAddon.Settings.load_settings () with
+    | Ok (Wow.SavedVars.Fresh s) ->
+      Ref.set rt.load_kind "fresh"
+      Ref.set rt.settings s
+      apply_enabled rt s.enabled
+    | Ok (Wow.SavedVars.Current s) ->
+      Ref.set rt.load_kind "current"
+      Ref.set rt.settings s
+      apply_enabled rt s.enabled
+    | Ok (Wow.SavedVars.Migrated from_v to_v s) ->
+      Ref.set rt.load_kind ("migrated:" ++ show from_v ++ "->" ++ show to_v)
+      Ref.set rt.settings s
+      apply_enabled rt s.enabled
+    | Err e ->
+      Ref.set rt.load_kind ("error:" ++ format_sv_error e)
+      refresh_panel rt
+
+boot_runtime : Unit ->{} AddonRuntime
+let boot_runtime () =
+  let existing : Option AddonRuntime = Wow.Errors.get_slot "runtime"
+  match existing with
+  | Some rt -> rt
+  | None ->
+    let bus = Wow.Events.create_bus ()
+    let panel = Wow.Ui.create_status_panel "FlickStatusPanel" "Flick Status" 240.0 64.0
+    let rt = {
+      bus = bus
+      panel = panel
+      settings = Ref.make StatusAddon.Settings.default_settings
+      tracking = Ref.make None
+      zone_events = Ref.make 0
+      load_kind = Ref.make "pending"
+      slash = Ref.make None
+    }
+    let _ = Wow.Events.subscribe bus "ADDON_LOADED" (fun _ arg1 _ -> handle_addon_loaded rt arg1)
+    let _ =
+      Wow.Events.subscribe bus "PLAYER_LOGIN" (fun _ _ _ ->
+        Wow.Timer.after 0.1 (fun () -> refresh_panel rt)
+        refresh_panel rt
+      )
+    let slash_cmd =
+      Wow.Slash.register "FLICKSTATUS" "/fstatus" (fun msg ->
+        if msg == "toggle" then
+          let cur = Ref.get rt.settings
+          apply_enabled rt (not cur.enabled)
+        else if msg == "save" then
+          let _ = StatusAddon.Settings.save_settings (Ref.get rt.settings)
+          ()
+        else
+          refresh_panel rt
+      )
+    Ref.set rt.slash (Some slash_cmd)
+    Wow.Errors.set_slot "runtime" rt
+    refresh_panel rt
+    rt
+
+@export "init_addon"
+init_addon : Unit ->{} String
+let init_addon () =
+  let rt = boot_runtime ()
+  let (ver, build_num, _, toc_ver) = Wow.Client.build_info ()
+  ("booted:"
+    ++ Wow.Errors.addon_name ()
+    ++ ":"
+    ++ ver
+    ++ "."
+    ++ build_num
+    ++ ":"
+    ++ show toc_ver
+    ++ ":"
+    ++ format_status rt)
+
+@export "get_status"
+get_status : Unit ->{} String
+let get_status () =
+  let rt = boot_runtime ()
+  Wow.Ui.read_status_text rt.panel
+
+@export "toggle_tracking"
+toggle_tracking : Bool ->{} Int
+let toggle_tracking enabled =
+  let rt = boot_runtime ()
+  apply_enabled rt enabled
+  Wow.Events.active_listener_count rt.bus
+
+@export "active_listeners"
+active_listeners : Unit ->{} Int
+let active_listeners () =
+  let rt = boot_runtime ()
+  Wow.Events.active_listener_count rt.bus
+
+@export "save_now"
+save_now : Unit ->{} String
+let save_now () =
+  let rt = boot_runtime ()
+  match StatusAddon.Settings.save_settings (Ref.get rt.settings) with
+  | Ok () -> "ok"
+  | Err e -> format_sv_error e
+
+@export "validate_saved_vars"
+validate_saved_vars : Unit ->{} String
+let validate_saved_vars () =
+  match Wow.SavedVars.validate_global StatusAddon.Settings.db_global_name with
+  | Ok () -> "ok"
+  | Err e -> format_sv_error e
+
+@export "run_scoped_probe"
+run_scoped_probe : Unit ->{} String
+let run_scoped_probe () =
+  let rt = boot_runtime ()
+  let before = Wow.Events.active_listener_count rt.bus
+  let inside_count = Ref.make 0
+  let timer_cancelled_after = Ref.make false
+  let handle_cell : Ref (Option Wow.Timer.TimerHandle) = Ref.make None
+  scope {
+    let _ = Wow.Events.subscribe_scoped rt.bus "BAG_UPDATE" (fun _ _ _ -> ())
+    let h = Wow.Timer.new_timer_scoped 1.0 (fun () -> ())
+    Ref.set handle_cell (Some h)
+    let _ = Wow.Slash.register_scoped "FLICKTEMP" "/ftemp" (fun _ -> ())
+    Ref.set inside_count (Wow.Events.active_listener_count rt.bus)
+  }
+  let _ =
+    match Ref.get handle_cell with
+    | Some h -> Ref.set timer_cancelled_after (Wow.Timer.is_cancelled h)
+    | None -> ()
+  let after = Wow.Events.active_listener_count rt.bus
+  let bag_after = Wow.Events.active_event_count rt.bus "BAG_UPDATE"
+  ("before="
+    ++ show before
+    ++ ",inside="
+    ++ show (Ref.get inside_count)
+    ++ ",after="
+    ++ show after
+    ++ ",bag="
+    ++ show bag_after
+    ++ ",timer_cancelled="
+    ++ show (Ref.get timer_cancelled_after))
+
+@export "setup_reentrant_test"
+setup_reentrant_test : Unit ->{} Int
+let setup_reentrant_test () =
+  let rt = boot_runtime ()
+  let log = Ref.make ""
+  let append s = Ref.update log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let self_sub : Ref (Option Wow.Events.Subscription) = Ref.make None
+  let s3_cell : Ref (Option Wow.Events.Subscription) = Ref.make None
+  let s1 =
+    Wow.Events.subscribe rt.bus "REENTRANT_PING" (fun _ _ _ ->
+      append "s1"
+      match Ref.get self_sub with
+      | Some sub -> Wow.Events.unsubscribe sub
+      | None -> ()
+      let s3 = Wow.Events.subscribe rt.bus "REENTRANT_PING" (fun _ _ _ -> append "s3")
+      Ref.set s3_cell (Some s3)
+    )
+  Ref.set self_sub (Some s1)
+  let s2 = Wow.Events.subscribe rt.bus "REENTRANT_PING" (fun _ _ _ -> append "s2")
+  let st : ReentrantState = { log = log; s2 = s2; s3 = s3_cell }
+  Wow.Errors.set_slot "reentrant" (Some st)
+  Wow.Events.active_event_count rt.bus "REENTRANT_PING"
+
+@export "read_reentrant_log"
+read_reentrant_log : Unit ->{} String
+let read_reentrant_log () =
+  let rt = boot_runtime ()
+  let slot : Option (Option ReentrantState) = Wow.Errors.get_slot "reentrant"
+  let trace =
+    match slot with
+    | Some (Some st) -> Ref.get st.log
+    | _ -> ""
+  trace ++ "|count=" ++ show (Wow.Events.active_event_count rt.bus "REENTRANT_PING")
+
+@export "cleanup_reentrant_test"
+cleanup_reentrant_test : Unit ->{} Int
+let cleanup_reentrant_test () =
+  let rt = boot_runtime ()
+  let slot : Option (Option ReentrantState) = Wow.Errors.get_slot "reentrant"
+  let _ =
+    match slot with
+    | Some (Some st) ->
+      Wow.Events.unsubscribe st.s2
+      match Ref.get st.s3 with
+      | Some sub -> Wow.Events.unsubscribe sub
+      | None -> ()
+      let empty_slot : Option ReentrantState = None
+      Wow.Errors.set_slot "reentrant" empty_slot
+    | _ -> ()
+  Wow.Events.active_event_count rt.bus "REENTRANT_PING"
+
+@export "try_protected_show"
+try_protected_show : Unit ->{} String
+let try_protected_show () =
+  let rt = boot_runtime ()
+  try
+    Wow.Ui.set_visible_safe rt.panel true
+    "shown"
+  with
+  | Wow.Security.CombatLockdownError msg -> "blocked:" ++ msg
+
+@export "read_player_name"
+read_player_name : Unit ->{} String
+let read_player_name () =
+  try
+    let name = Wow.Client.safe_unit_name "player"
+    "ok:" ++ name
+  with
+  | Wow.Security.SecretAccessError msg -> "secret:" ++ msg
+
+fault_site : Unit ->{} String
+let fault_site () =
+  let msg : String = Wow.Errors.raise_mapped "deliberate status fault"
+  "unreachable:" ++ msg
+
+@export "trigger_mapped_error"
+trigger_mapped_error : Unit ->{} String
+let trigger_mapped_error () =
+  match Wow.Errors.guard_call fault_site with
+  | Ok v -> "unexpected:" ++ v
+  | Err mapped -> mapped
+
+@export "setup_idle_baseline"
+setup_idle_baseline : Unit ->{} String
+let setup_idle_baseline () = StatusAddon.PerfBench.setup_idle_baseline ()
+
+@export "setup_idle_optimized"
+setup_idle_optimized : Unit ->{} String
+let setup_idle_optimized () = StatusAddon.PerfBench.setup_idle_optimized ()
+
+@export "setup_burst_baseline"
+setup_burst_baseline : Unit ->{} String
+let setup_burst_baseline () = StatusAddon.PerfBench.setup_burst_baseline ()
+
+@export "setup_burst_optimized"
+setup_burst_optimized : Unit ->{} String
+let setup_burst_optimized () = StatusAddon.PerfBench.setup_burst_optimized ()
+
+@export "trigger_coalesced_burst"
+trigger_coalesced_burst : Int ->{} String
+let trigger_coalesced_burst n = StatusAddon.PerfBench.trigger_coalesced_burst n
+
+@export "read_perf_metrics"
+read_perf_metrics : Unit ->{} String
+let read_perf_metrics () = StatusAddon.PerfBench.read_perf_metrics ()
+
+@export "cleanup_perf_harness"
+cleanup_perf_harness : Unit ->{} Unit
+let cleanup_perf_harness () = StatusAddon.PerfBench.cleanup_perf_harness ()
+
+@export "run_reentrant_pool_probe"
+run_reentrant_pool_probe : Unit ->{} String
+let run_reentrant_pool_probe () = StatusAddon.PerfBench.run_reentrant_pool_probe ()
+
+@export "run_secret_protected_probe"
+run_secret_protected_probe : Unit ->{} String
+let run_secret_protected_probe () = StatusAddon.PerfBench.run_secret_protected_probe ()
+
+main : Unit ->{} Unit
+let main () =
+  let _ = boot_runtime ()
+  ()

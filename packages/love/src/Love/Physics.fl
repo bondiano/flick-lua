@@ -1,0 +1,153 @@
+/// Reviewed LÖVE 11.5 `love.physics` bindings with region-scoped `Contact` borrows.
+///
+/// LÖVE destroys Box2D `Contact` objects as soon as their physics callback
+/// returns (`https://love2d.org/wiki/Contact`). Modeling `Contact (s : Region)`
+/// with a rank-2 region parameter on `set_begin_contact` / `set_end_contact`
+/// ensures at compile time that a borrowed `Contact s` cannot escape its
+/// callback into outer storage (`Ref`) or captured closures.
+@when "lua && love"
+module Love.Physics exposing (
+  World,
+  Body,
+  Shape,
+  Fixture,
+  Contact,
+  new_world,
+  update_world,
+  destroy_world,
+  new_body,
+  new_circle_shape,
+  new_rectangle_shape,
+  new_fixture,
+  set_begin_contact,
+  set_callbacks,
+  contact_is_touching,
+  contact_get_friction,
+  contact_get_restitution,
+  contact_is_enabled,
+  contact_set_enabled,
+)
+
+/// Opaque LÖVE 11.5 Box2D physics `World`.
+type World
+
+/// Opaque LÖVE 11.5 Box2D `Body`.
+type Body
+
+/// Opaque LÖVE 11.5 Box2D `Shape`.
+type Shape
+
+/// Opaque LÖVE 11.5 Box2D `Fixture`.
+type Fixture
+
+/// Scoped physics `Contact` handle borrowed exclusively for region `s` inside
+/// a Box2D collision callback. Attempting to store `Contact s` in outer state
+/// or capture it in an escaping closure is rejected by Flick's region checker.
+type Contact (s : Region)
+
+foreign module inline """
+local function _love_physics_set_begin(world, cb)
+  world:setCallbacks(function(a, b, coll)
+    cb(a, b, coll)
+  end)
+end
+
+local function _love_physics_set_callbacks(world, begin_cb, end_cb)
+  world:setCallbacks(
+    function(a, b, coll)
+      begin_cb(a, b, coll)
+    end,
+    function(a, b, coll)
+      end_cb(a, b, coll)
+    end
+  )
+end
+"""
+
+/// Creates a new Box2D physics world with gravity `(xg, yg)` and sleep flag.
+new_world : Float -> Float -> Bool ->{} World
+foreign new_world from global "love.physics.newWorld"
+  arity 3
+
+/// Advances the physics simulation by `dt` seconds.
+update_world : World -> Float ->{} Unit
+foreign update_world from global "update"
+  arity 2
+  this
+
+/// Destroys `world` and all attached Box2D bodies, shapes, and fixtures.
+destroy_world : World ->{} Unit
+foreign destroy_world from global "destroy"
+  arity 1
+  this
+
+/// Creates a body (`body_type`: `"static"`, `"dynamic"`, or `"kinematic"`).
+new_body : World -> Float -> Float -> String ->{} Body
+foreign new_body from global "love.physics.newBody"
+  arity 4
+
+/// Creates a circle collision shape of `radius`.
+new_circle_shape : Float ->{} Shape
+foreign new_circle_shape from global "love.physics.newCircleShape"
+  arity 1
+
+/// Creates a centered rectangle collision shape (`width`, `height`).
+new_rectangle_shape : Float -> Float ->{} Shape
+foreign new_rectangle_shape from global "love.physics.newRectangleShape"
+  arity 2
+
+/// Attaches `shape` to `body` with `density`, returning a `Fixture`.
+new_fixture : Body -> Shape -> Float ->{} Fixture
+foreign new_fixture from global "love.physics.newFixture"
+  arity 3
+
+/// Installs a `beginContact` callback. The borrowed `Contact s` is valid only
+/// within the callback's rigid region `s`.
+set_begin_contact : World -> (forall s. Fixture -> Fixture -> Contact s ->{} Unit) ->{} Unit
+foreign set_begin_contact from inline "_love_physics_set_begin"
+  arity 2
+
+/// Installs both `beginContact` and `endContact` callbacks with region-scoped
+/// `Contact s` borrows.
+set_callbacks :
+  World ->
+  (forall s. Fixture -> Fixture -> Contact s ->{} Unit) ->
+  (forall s. Fixture -> Fixture -> Contact s ->{} Unit) ->{}
+  Unit
+foreign set_callbacks from inline "_love_physics_set_callbacks"
+  arity 3
+
+/// Whether the two fixtures of `contact` are actively touching.
+contact_is_touching : Contact s ->{} Bool
+foreign contact_is_touching from global "isTouching"
+  arity 1
+  this
+  retention call
+
+/// Combined friction coefficient of `contact`.
+contact_get_friction : Contact s ->{} Float
+foreign contact_get_friction from global "getFriction"
+  arity 1
+  this
+  retention call
+
+/// Combined restitution (bounciness) of `contact`.
+contact_get_restitution : Contact s ->{} Float
+foreign contact_get_restitution from global "getRestitution"
+  arity 1
+  this
+  retention call
+
+/// Whether collision response for `contact` is enabled.
+contact_is_enabled : Contact s ->{} Bool
+foreign contact_is_enabled from global "isEnabled"
+  arity 1
+  this
+  retention call
+
+/// Enables or disables collision response for `contact`.
+contact_set_enabled : Contact s -> Bool ->{} Unit
+foreign contact_set_enabled from global "setEnabled"
+  arity 2
+  this
+  retention call

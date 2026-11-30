@@ -1,0 +1,123 @@
+// Independent Lua conformance case: primitive kernel under dynamic host inputs.
+// Every input comes from host `post.lua` via `@export "run_kernel"` so `--profile release`
+// cannot constant-fold away the runtime kernel operations.
+module App exposing (main, run_kernel)
+
+import Bytes
+import EqHash
+import Float32
+import HashMap
+import HashSet
+import Int64
+import String
+import UInt32
+import UInt64
+
+untagged type DynVal = DVBig BigInt | DVList (List Int) | DVNum Int
+
+classify : DynVal -> String
+let classify v =
+  match v with
+  | DVBig n -> "big:" ++ show n
+  | DVList xs -> "list:" ++ show (List.length xs)
+  | DVNum n -> "num:" ++ show n
+
+@export "run_kernel"
+run_kernel : Int -> Int -> Int -> Float -> String -> String
+let run_kernel max_i32 min_i32 zero_i32 neg_one_f earth =
+  // 1. Dynamic i32 wrapping, division toward zero, zero-divisor -> 0, shifts, checked ops.
+  let wrap_add = max_i32 + 1
+  let wrap_mul = max_i32 * max_i32
+  let div_neg = (-7 + zero_i32) / 2
+  let rem_neg = (-7 + zero_i32) % 2
+  let div_zero = (5 + zero_i32) / zero_i32
+  let rem_zero = (5 + zero_i32) % zero_i32
+  let min_div = min_i32 / (-1 + zero_i32)
+  let min_rem = min_i32 % (-1 + zero_i32)
+  let shl_neg = Int.shift_left (1 + zero_i32) (-1 + zero_i32)
+  let shl_33 = Int.shift_left (1 + zero_i32) (33 + zero_i32)
+  let shr_u = Int.shift_right_unsigned (-8 + zero_i32) (1 + zero_i32)
+  let chk_add = Result.is_err (Int.checked_add max_i32 1)
+  let chk_div = Result.is_err (Int.checked_div min_i32 (-1 + zero_i32))
+  let i32_out =
+    show (
+      wrap_add,
+      wrap_mul,
+      div_neg,
+      rem_neg,
+      div_zero,
+      rem_zero,
+      min_div,
+      min_rem,
+      shl_neg,
+      shl_33,
+      shr_u,
+      chk_add,
+      chk_div,
+    )
+  // 2. Float SameValueZero, NaN, -0.0, HashSet/HashMap canonical keys.
+  let zf = neg_one_f + 1.0
+  let nan = zf / zf
+  let neg0 = neg_one_f * zf
+  let inf = 1.0 / zf
+  let fset = HashSet.from_list EqHash.canonical [nan, nan, neg0, 0.0, inf]
+  let fmap = HashMap.from_list EqHash.canonical [(nan, "nan"), (neg0, "z1"), (0.0, "z2")]
+  let float_out =
+    show (
+      nan == nan,
+      neg0 == 0.0,
+      Float.same_value neg0 0.0,
+      HashSet.size fset,
+      HashMap.size fmap,
+      HashMap.get nan fmap,
+      HashMap.get neg0 fmap,
+      show neg0,
+      Float32.to_float (Float32.from_float (1.0 / 3.0)),
+    )
+  // 3. Exact BigInt, Int64, UInt64, UInt32 beyond 2^53.
+  let delta64 = Int64.from_int (1 + zero_i32)
+  let big_plus_one = 9007199254740992i64 + delta64
+  let u64_val = 9007199254740992u64 + (UInt64.from_int (3 + zero_i32) |> Option.with_default 0u64)
+  let u32_wrap = 4294967295u32 + (UInt32.from_int (2 + zero_i32) |> Option.with_default 0u32)
+  let big_mul = (9007199254740993n + Int64.to_bigint (Int64.from_int zero_i32)) * 3n
+  let exact_out =
+    show (
+      show big_plus_one,
+      show u64_val,
+      show u32_wrap,
+      show big_mul,
+    )
+  // 4. UTF-16 code units, lone surrogate pair join on `++`, embedded NUL, Bytes.
+  let hi = String.slice 1 2 earth
+  let lo = String.slice 2 3 earth
+  let joined = hi ++ lo
+  let nul = "a\u{0}b"
+  let b1 = Bytes.encode_utf8 "flick-840"
+  let b64 = Bytes.encode_base64url b1
+  let b2 = match Bytes.decode_base64url b64 with | Some bs -> bs | None -> Bytes.empty
+  let str_out =
+    show (
+      String.length earth,
+      String.length hi,
+      String.length joined,
+      joined == String.slice 1 3 earth,
+      String.length nul,
+      Bytes.length b1,
+      Bytes.equal_constant_time b1 b2,
+      String.to_upper "ß",
+    )
+  // 5. Untagged BigInt / List / Int discrimination.
+  let untagged_out =
+    classify (DVBig (big_mul + 1n))
+    ++ "|"
+    ++ classify (DVList [zero_i32, 1, 2])
+    ++ "|"
+    ++ classify (DVNum (42 + zero_i32))
+  "i32=" ++ i32_out
+    ++ "\nfloat=" ++ float_out
+    ++ "\nexact=" ++ exact_out
+    ++ "\nstr=" ++ str_out
+    ++ "\nuntagged=" ++ untagged_out
+
+main : Unit
+let main = ()

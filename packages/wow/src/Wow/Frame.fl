@@ -1,0 +1,249 @@
+/// Typed World of Warcraft Frame and FontString bindings over `CreateFrame`,
+/// `C_UI.GetUIParent`, and colon widget methods (`this`).
+///
+/// Frames and FontStrings cross Lua FFI by identity without copying.
+/// Combat-guarded helpers check `is_protected` and `in_combat_lockdown`
+/// before calling protected UI operations (`Show`, `Hide`, `SetSize`,
+/// `SetPoint`).
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Frame exposing (
+  FontString,
+  Frame,
+  clear_all_points,
+  clear_on_event,
+  clear_on_update,
+  create_font_string,
+  create_frame,
+  get_text,
+  hide,
+  hide_safe,
+  is_protected,
+  is_shown,
+  register_event,
+  register_unit_event,
+  set_on_event,
+  set_on_update,
+  set_point,
+  set_point_safe,
+  set_size,
+  set_size_safe,
+  set_text,
+  show,
+  show_safe,
+  supports_unit_events,
+  ui_parent,
+  unregister_all_events,
+  unregister_event,
+)
+
+import Wow.Security
+
+/// Opaque WoW Frame widget handle (preserves Lua table/userdata identity).
+type Frame
+
+/// Opaque WoW FontString widget handle.
+type FontString
+
+foreign module inline """
+local function wow_opt_arg(v)
+  if v == nil then
+    return K.none
+  end
+  return K.some(type(v) == "string" and v or tostring(v))
+end
+local function wow_set_on_event(frame, cb)
+  frame:SetScript("OnEvent", function(self, event, a1, a2)
+    cb(self, event, wow_opt_arg(a1), wow_opt_arg(a2))
+  end)
+end
+local function wow_clear_on_event(frame)
+  frame:SetScript("OnEvent", nil)
+end
+local function wow_set_on_update(frame, cb)
+  frame:SetScript("OnUpdate", function(self, elapsed)
+    cb(self, elapsed or 0.0)
+  end)
+end
+local function wow_clear_on_update(frame)
+  frame:SetScript("OnUpdate", nil)
+end
+local function wow_supports_unit_events(frame)
+  return type(frame.RegisterUnitEvent) == "function"
+end
+local function wow_register_unit_event(frame, event, unit1, unit2)
+  if type(frame.RegisterUnitEvent) == "function" then
+    if unit2 ~= nil then
+      return frame:RegisterUnitEvent(event, unit1, unit2) == true
+    end
+    return frame:RegisterUnitEvent(event, unit1) == true
+  end
+  return frame:RegisterEvent(event) == true
+end
+local function wow_is_protected(frame)
+  if type(frame.IsProtected) == "function" then
+    local explicit, effective = frame:IsProtected()
+    return (explicit == true) or (effective == true)
+  end
+  return false
+end
+"""
+
+/// Creates a WoW frame (`CreateFrame(frameType, name, parent, template)`).
+create_frame : String -> Option String -> Option Frame -> Option String ->{} Frame
+foreign create_frame from global "CreateFrame"
+  arity 4
+  optional 1
+  optional 2
+  optional 3
+
+/// Returns the root `UIParent` frame handle (`C_UI.GetUIParent()`).
+ui_parent : Unit ->{} Frame
+foreign ui_parent from global "C_UI.GetUIParent"
+  arity 0
+
+/// Registers a single WoW event name on `frame`.
+register_event : Frame -> String ->{} Bool
+foreign register_event from global "RegisterEvent"
+  arity 2
+  this
+
+/// Registers a unit-filtered WoW event on `frame` (`Frame:RegisterUnitEvent`),
+/// falling back to `RegisterEvent` only if the host frame lacks it.
+register_unit_event : Frame -> String -> String -> Option String ->{} Bool
+foreign register_unit_event from inline "wow_register_unit_event"
+  arity 4
+  optional 3
+
+/// Returns `true` when `frame` natively supports `Frame:RegisterUnitEvent`.
+supports_unit_events : Frame ->{} Bool
+foreign supports_unit_events from inline "wow_supports_unit_events"
+  arity 1
+
+/// Unregisters a single WoW event name on `frame`.
+unregister_event : Frame -> String ->{} Bool
+foreign unregister_event from global "UnregisterEvent"
+  arity 2
+  this
+
+/// Unregisters every event registered on `frame`.
+unregister_all_events : Frame ->{} Unit
+foreign unregister_all_events from global "UnregisterAllEvents"
+  arity 1
+  this
+
+/// Shows `frame` directly (caller must ensure combat safety on protected frames).
+show : Frame ->{} Unit
+foreign show from global "Show"
+  arity 1
+  this
+
+/// Hides `frame` directly (caller must ensure combat safety on protected frames).
+hide : Frame ->{} Unit
+foreign hide from global "Hide"
+  arity 1
+  this
+
+/// Returns whether `frame` is currently shown.
+is_shown : Frame ->{} Bool
+foreign is_shown from global "IsShown"
+  arity 1
+  this
+
+/// Returns whether `frame` is explicitly or effectively protected in combat.
+is_protected : Frame ->{} Bool
+foreign is_protected from inline "wow_is_protected"
+  arity 1
+
+/// Sets width and height of `frame`.
+set_size : Frame -> Float -> Float ->{} Unit
+foreign set_size from global "SetSize"
+  arity 3
+  this
+
+/// Anchors `frame` with `(point, x, y)`.
+set_point : Frame -> String -> Float -> Float ->{} Unit
+foreign set_point from global "SetPoint"
+  arity 4
+  this
+
+/// Clears all anchor points on `frame`.
+clear_all_points : Frame ->{} Unit
+foreign clear_all_points from global "ClearAllPoints"
+  arity 1
+  this
+
+/// Creates a `FontString` child region on `frame`.
+create_font_string : Frame -> Option String -> Option String -> Option String ->{} FontString
+foreign create_font_string from global "CreateFontString"
+  arity 4
+  this
+  optional 1
+  optional 2
+  optional 3
+
+/// Sets the displayed text of a `FontString`.
+set_text : FontString -> String ->{} Unit
+foreign set_text from global "SetText"
+  arity 2
+  this
+
+/// Reads the displayed text of a `FontString`, or `None` if unset.
+get_text : FontString ->{} Option String
+foreign get_text from global "GetText"
+  arity 1
+  this
+  nullable
+
+/// Installs an `OnEvent` handler on `frame`.
+set_on_event : Frame -> (Frame -> String -> Option String -> Option String ->{} Unit) ->{} Unit
+foreign set_on_event from inline "wow_set_on_event"
+  arity 2
+
+/// Clears the `OnEvent` handler on `frame`.
+clear_on_event : Frame ->{} Unit
+foreign clear_on_event from inline "wow_clear_on_event"
+  arity 1
+
+/// Installs a native host UI `OnUpdate` handler on `frame`.
+set_on_update : Frame -> (Frame -> Float ->{} Unit) ->{} Unit
+foreign set_on_update from inline "wow_set_on_update"
+  arity 2
+
+/// Clears the `OnUpdate` handler on `frame` so idle frames consume zero update CPU.
+clear_on_update : Frame ->{} Unit
+foreign clear_on_update from inline "wow_clear_on_update"
+  arity 1
+
+/// Shows `frame`, failing with `CombatLockdownError` if `frame` is protected
+/// and combat lockdown is active.
+show_safe : Frame ->{; Wow.Security.CombatLockdownError} Unit
+let show_safe frame =
+  if is_protected frame then
+    Wow.Security.guard_protected "Frame:Show" (fun () -> show frame)
+  else
+    show frame
+
+/// Hides `frame`, failing with `CombatLockdownError` if `frame` is protected
+/// and combat lockdown is active.
+hide_safe : Frame ->{; Wow.Security.CombatLockdownError} Unit
+let hide_safe frame =
+  if is_protected frame then
+    Wow.Security.guard_protected "Frame:Hide" (fun () -> hide frame)
+  else
+    hide frame
+
+/// Resizes `frame`, failing with `CombatLockdownError` if protected in combat.
+set_size_safe : Frame -> Float -> Float ->{; Wow.Security.CombatLockdownError} Unit
+let set_size_safe frame w h =
+  if is_protected frame then
+    Wow.Security.guard_protected "Frame:SetSize" (fun () -> set_size frame w h)
+  else
+    set_size frame w h
+
+/// Repositions `frame`, failing with `CombatLockdownError` if protected in combat.
+set_point_safe : Frame -> String -> Float -> Float ->{; Wow.Security.CombatLockdownError} Unit
+let set_point_safe frame point x y =
+  if is_protected frame then
+    Wow.Security.guard_protected "Frame:SetPoint" (fun () -> set_point frame point x y)
+  else
+    set_point frame point x y

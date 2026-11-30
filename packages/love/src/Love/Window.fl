@@ -1,0 +1,69 @@
+/// Reviewed LÖVE 11.5 `love.window` bindings (main-thread only).
+@when "lua && love"
+module Love.Window exposing (
+  is_open,
+  is_visible,
+  has_focus,
+  get_title,
+  set_title,
+  get_dpi_scale,
+)
+
+foreign module inline """
+local function _love_win_is_open()
+  return love.window ~= nil and love.window.isOpen ~= nil and love.window.isOpen()
+end
+local function _love_win_is_visible()
+  return love.window ~= nil and love.window.isVisible ~= nil and love.window.isVisible()
+end
+local function _love_win_has_focus()
+  return love.window ~= nil and love.window.hasFocus ~= nil and love.window.hasFocus()
+end
+local function _love_win_get_title()
+  if love.window ~= nil and love.window.getTitle ~= nil then
+    return love.window.getTitle()
+  end
+  return ""
+end
+local function _love_win_set_title(title)
+  if love.window ~= nil and love.window.setTitle ~= nil then
+    love.window.setTitle(title)
+  end
+end
+local function _love_win_dpi_scale()
+  if love.window ~= nil and love.window.getDPIScale ~= nil then
+    return love.window.getDPIScale()
+  end
+  return 1.0
+end
+"""
+
+/// Whether a LÖVE window is currently open (returns `false` in headless `t.window = false` builds).
+is_open : Unit ->{} Bool
+foreign is_open from inline "_love_win_is_open"
+  arity 0
+
+/// Whether the LÖVE window is visible (not minimized).
+is_visible : Unit ->{} Bool
+foreign is_visible from inline "_love_win_is_visible"
+  arity 0
+
+/// Whether the LÖVE window currently has keyboard focus.
+has_focus : Unit ->{} Bool
+foreign has_focus from inline "_love_win_has_focus"
+  arity 0
+
+/// Current window title (or `""` when window module is disabled).
+get_title : Unit ->{} String
+foreign get_title from inline "_love_win_get_title"
+  arity 0
+
+/// Updates the window title on the main thread (no-op when window module is disabled).
+set_title : String ->{} Unit
+foreign set_title from inline "_love_win_set_title"
+  arity 1
+
+/// Window DPI scale factor (`1.0` when window module is disabled).
+get_dpi_scale : Unit ->{} Float
+foreign get_dpi_scale from inline "_love_win_dpi_scale"
+  arity 0

@@ -1,0 +1,55 @@
+/// Scene-scoped Box2D collision sensor using `Love.Physics` with region-scoped
+/// `Contact (s : Region)` borrows that cannot escape their callback.
+@when "lua && love"
+module Arcade.Physics exposing (
+  ScenePhysics,
+  create_scene_physics,
+  step_contact_probe,
+)
+
+import Love.Physics as Physics exposing (World)
+import Love.Resource as Resource exposing (Owned, Pool)
+import Ref
+
+/// Scene-owned physics world and contact telemetry.
+type alias ScenePhysics = {
+  world : Owned World
+  contacts : Ref Int
+  touching_seen : Ref Bool
+}
+
+/// Creates a scene-scoped Box2D `World` with two overlapping circles and a
+/// region-scoped `beginContact` callback. Registered in `scene_pool` for LIFO
+/// teardown on scene restart or quit.
+create_scene_physics : Pool -> (String ->{} Unit) ->{} ScenePhysics
+let create_scene_physics scene_pool log_release =
+  let world = Physics.new_world 0.0 0.0 true
+  let contacts = Ref.make 0
+  let touching_seen = Ref.make false
+  let b1 = Physics.new_body world 0.0 0.0 "dynamic"
+  let b2 = Physics.new_body world 4.0 0.0 "static"
+  let s1 = Physics.new_circle_shape 12.0
+  let s2 = Physics.new_circle_shape 12.0
+  let _ = Physics.new_fixture b1 s1 1.0
+  let _ = Physics.new_fixture b2 s2 1.0
+  Physics.set_begin_contact world (fun _ _ contact ->
+    let touching = Physics.contact_is_touching contact
+    Ref.update contacts (fun n -> n + 1)
+    if touching then Ref.set touching_seen true
+  )
+  let owned =
+    Resource.own_in_pool scene_pool world (fun w ->
+      log_release "scene_world"
+      Physics.destroy_world w
+    )
+  {
+    world = owned
+    contacts = contacts
+    touching_seen = touching_seen
+  }
+
+/// Advances the physics world by one step and returns `(contact_count, saw_touching)`.
+step_contact_probe : ScenePhysics -> Float ->{} (Int, Bool)
+let step_contact_probe phys dt =
+  Physics.update_world (Resource.value phys.world) dt
+  (Ref.get phys.contacts, Ref.get phys.touching_seen)

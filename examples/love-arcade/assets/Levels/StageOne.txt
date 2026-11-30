@@ -1,0 +1,5 @@
+title=Starlight Collector
+spawn=100,200
+coin=1,160,200
+coin=2,280,200
+coin=3,420,260

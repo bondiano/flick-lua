@@ -1,0 +1,76 @@
+/// Typed World of Warcraft slash-command registration with idempotent
+/// unregister and `Scope`-owned cleanup.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Slash exposing (
+  SlashCommand,
+  register,
+  register_scoped,
+  unregister,
+)
+
+import Ref
+import Scope
+
+/// Owned registration handle for a WoW slash command (`/cmd`).
+type alias SlashCommand = {
+  id : String
+  active : Ref Bool
+}
+
+foreign module inline """
+local function wow_slash_register(id, command, handler)
+  if type(_G) ~= "table" then
+    return
+  end
+  local list = rawget(_G, "SlashCmdList")
+  if type(list) ~= "table" then
+    list = {}
+    rawset(_G, "SlashCmdList", list)
+  end
+  rawset(_G, "SLASH_" .. id .. "1", command)
+  list[id] = function(msg)
+    handler(msg or "")
+  end
+end
+local function wow_slash_unregister(id)
+  if type(_G) ~= "table" then
+    return
+  end
+  local list = rawget(_G, "SlashCmdList")
+  if type(list) == "table" then
+    list[id] = nil
+  end
+  rawset(_G, "SLASH_" .. id .. "1", nil)
+end
+"""
+
+raw_register : String -> String -> (String ->{} Unit) ->{} Unit
+foreign raw_register from inline "wow_slash_register"
+  arity 3
+
+raw_unregister : String ->{} Unit
+foreign raw_unregister from inline "wow_slash_unregister"
+  arity 1
+
+/// Registers `SLASH_<id>1 = command` and `SlashCmdList[id] = handler`.
+register : String -> String -> (String ->{} Unit) ->{} SlashCommand
+let register id command handler =
+  raw_register id command handler
+  let cmd = { id = id; active = Ref.make true }
+  cmd
+
+/// Idempotently removes the slash command from `SlashCmdList` and `_G`.
+unregister : SlashCommand ->{} Unit
+let unregister cmd =
+  if Ref.get cmd.active then
+    Ref.set cmd.active false
+    raw_unregister cmd.id
+  else
+    ()
+
+/// Registers a slash command whose lifetime is bound to the enclosing `Scope`.
+register_scoped : String -> String -> (String ->{} Unit) ->{Scope s} SlashCommand
+let register_scoped id command handler =
+  let cmd = register id command handler
+  Scope.defer (fun _ -> unregister cmd)
+  cmd

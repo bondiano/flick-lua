@@ -1,0 +1,40 @@
+/// Reviewed LÖVE 11.5 `love.timer` bindings.
+@when "lua && love"
+module Love.Timer exposing (
+  get_time,
+  get_delta,
+  get_average_delta,
+  get_fps,
+  step,
+  sleep,
+)
+
+/// High-resolution monotonic time in seconds.
+get_time : Unit ->{} Float
+foreign get_time from global "love.timer.getTime"
+  arity 0
+
+/// Elapsed time in seconds between the last two `love.timer.step` calls.
+get_delta : Unit ->{} Float
+foreign get_delta from global "love.timer.getDelta"
+  arity 0
+
+/// Moving average frame delta in seconds over the last second.
+get_average_delta : Unit ->{} Float
+foreign get_average_delta from global "love.timer.getAverageDelta"
+  arity 0
+
+/// Current frames-per-second measurement.
+get_fps : Unit ->{} Int
+foreign get_fps from global "love.timer.getFPS"
+  arity 0
+
+/// Measures elapsed time between frames and updates `get_delta` / `get_fps`.
+step : Unit ->{} Float
+foreign step from global "love.timer.step"
+  arity 0
+
+/// Sleeps the calling thread for `seconds` (blocking; use sparingly in `love.run`).
+sleep : Float ->{} Unit
+foreign sleep from global "love.timer.sleep"
+  arity 1

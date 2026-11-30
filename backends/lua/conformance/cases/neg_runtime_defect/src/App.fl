@@ -1,0 +1,15 @@
+// Negative runtime conformance case: dynamic input triggers an explicit defect.
+// Must exit non-zero with the exact defect message on both debug and release.
+module App exposing (main, trigger_defect)
+
+say : String -> Unit
+foreign pure say from global "print"
+
+@export "trigger_defect"
+trigger_defect : Int -> String
+let trigger_defect n =
+  let _ = say ("before_defect:" ++ show n)
+  if n < 0 then Flick.Defect.defect "conformance_expected_defect" else "ok"
+
+main : Unit
+let main = ()

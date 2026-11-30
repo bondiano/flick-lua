@@ -1,0 +1,75 @@
+// End-to-end #837 zero steady-state allocation fixture:
+// non-escaping move record, Option lookup, multi-return tuple, and pure
+// loop-invariant closure hoisting running inside steady-state loops with
+// zero backend table/closure allocations in Release mode.
+module App exposing (main, bench_steady, bench_loop, bench_hoist, step_move, lookup_step)
+
+say : String -> Unit
+foreign pure say from global "print"
+  arity 1
+
+// Recursive non-inlined move step returning a record `{ x; y }` via multi-return.
+step_move : Int -> Int -> Int -> { x : Int; y : Int }
+let rec step_move depth x y =
+  if depth > 0 then
+    step_move (depth - 1) (x + 1) (y + 2)
+  else if x % 2 == 0 then
+    ({ x = x + 1; y = y + 2 })
+  else
+    ({ x = x + 1; y = y + 1 })
+
+// Recursive non-inlined Option lookup returning `Option Int` via multi-return.
+lookup_step : Int -> Option Int
+let rec lookup_step k =
+  if k > 1000000 then lookup_step (k - 1) else if k % 2 == 0 then Some (k / 2) else None
+
+// Non-inlined tuple multi-return helper.
+pair_step : Int -> Int -> (Int, Int)
+let rec pair_step a b = if a < 0 then pair_step (a + 1) b else (a + 1, b + 3)
+
+// Steady-state loop combining non-escaping record, Option, and tuple multi-returns.
+loop_steady : Int -> Int -> Int -> Int -> Int
+let rec loop_steady n x y acc =
+  if n <= 0 then
+    acc
+  else
+    let next = step_move 0 x y
+    let opt = lookup_step next.x
+    let bonus =
+      match opt with
+      | Some v -> v
+      | None -> 1
+    let pair = pair_step next.y bonus
+    let (py, pb) = pair
+    loop_steady (n - 1) next.x py (acc + pb)
+
+// Pure loop-invariant closure hoisted out of a `while` loop.
+hoist_loop : ((Int -> Int) -> Int) -> Int -> Int
+let hoist_loop apply n =
+  let k = 7
+  let mut i = 0
+  let mut total = 0
+  while i < n do {
+    let v = apply (fun z -> z + k)
+    total = total + v
+    i = i + 1
+  }
+  total
+
+apply_three : (Int -> Int) -> Int
+let apply_three f = f 3
+
+bench_loop : Int -> Int
+let bench_loop n = loop_steady n 1 2 0
+
+bench_hoist : Int -> Int
+let bench_hoist n = hoist_loop apply_three n
+
+bench_steady : Int -> Int
+let bench_steady n =
+  let s1 = bench_loop n
+  let s2 = bench_hoist n
+  s1 + s2
+
+main : Unit -> Unit
+let main () = say ("steady:" ++ show (bench_steady 20))

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "wow_require_refused",
+    "environment": "lua/wow-retail",
+    "dialect": "lua51",
+    "expectedCode": "P012",
+    "expectedPattern": "require",
+    "source": "module App exposing (main)\n\nclock : Unit -> Float\nforeign pure clock from \"os\" \"clock\"\n\nmain : Float\nlet main = clock ()\n"
+  },
+  {
+    "name": "wow_suspend_refused",
+    "environment": "lua/wow-retail",
+    "dialect": "lua51",
+    "expectedCode": "P012",
+    "expectedPattern": "suspension",
+    "source": "module App exposing (main)\n\nimport Effect\n\nmain : Unit ->{Async} Unit\nlet main () = Effect.yield_now ()\n"
+  },
+  {
+    "name": "unknown_global_refused",
+    "environment": "lua/love",
+    "dialect": "lua51",
+    "expectedCode": "P012",
+    "expectedPattern": "nonexistent_host_fn_840",
+    "source": "module App exposing (main)\n\nmissing : Int -> Int\nforeign pure missing from global \"nonexistent_host_fn_840\"\n\nmain : Int\nlet main = missing 1\n"
+  },
+  {
+    "name": "wow_luajit_dialect_refused",
+    "environment": "lua/wow-forever",
+    "dialect": "luajit",
+    "expectedCode": "P012",
+    "expectedPattern": "luajit",
+    "source": "module App exposing (main)\n\nmain : Int\nlet main = 1 + 2\n"
+  },
+  {
+    "name": "abi_record_boundary_refused",
+    "environment": "lua/love",
+    "dialect": "lua51",
+    "expectedCode": "F013",
+    "expectedPattern": "record|copy|boundary|ABI|foreign",
+    "source": "module App exposing (main)\n\npass_rec : { x : Int } -> Int\nforeign pure pass_rec from inline \"function(r) return r.x end\"\n  arity 1\n\nmain : Int\nlet main = pass_rec { x = 42 }\n"
+  }
+]

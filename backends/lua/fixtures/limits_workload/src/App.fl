@@ -1,0 +1,99 @@
+module App exposing (main)
+
+say : String ->{} Unit
+foreign say from global "print"
+  arity 1
+
+type alias Metrics = {
+  a : Int
+  b : Int
+  c : Int
+  d : Int
+}
+
+type Shape = Dot Int | Bar Int Int | Box Int Int Int | Ring Int Int Int | Tag String Int
+
+class Score a =
+  score : a -> Int
+
+instance Score Int =
+  let score n = n * 2
+
+instance Score Bool =
+  let score flag = if flag then 11 else 3
+
+instance Score Metrics =
+  let score m = m.a + m.b + m.c + m.d
+
+sum_list : List Int -> Int
+let rec sum_list xs =
+  match xs with
+  | [] -> 0
+  | [h, ...t] -> h + sum_list t
+
+project_sum : List Metrics -> Int
+let rec project_sum items =
+  match items with
+  | [] -> 0
+  | [m, ...rest] -> m.a + m.b + m.c + m.d + project_sum rest
+
+score_shape : Shape -> Int
+let score_shape s =
+  match s with
+  | Dot n when n > 5 -> n * 3
+  | Dot n -> n
+  | Bar w h when w == h -> w * h + 10
+  | Bar w h -> w + h
+  | Box x y z -> x + y * 2 + z * 3
+  | Ring r t _ -> r * 4 + t
+  | Tag "hi" n -> n + 20
+  | Tag _ n -> n + 1
+
+sum_shapes : List Shape -> Int
+let rec sum_shapes xs =
+  match xs with
+  | [] -> 0
+  | [h, ...t] -> score_shape h + sum_shapes t
+
+total_score : Score a => List a -> Int
+let rec total_score xs =
+  match xs with
+  | [] -> 0
+  | [h, ...t] -> score h + total_score t
+
+make_metric : Int -> Metrics
+let make_metric i = { a = i; b = i * 2; c = i * 3; d = i + 5 }
+
+main : Unit ->{} Unit
+let main () =
+  let items = [
+    make_metric 1,
+    make_metric 2,
+    make_metric 3,
+    make_metric 4,
+    make_metric 5,
+    make_metric 6,
+    make_metric 7,
+    make_metric 8,
+    make_metric 9,
+    make_metric 10,
+  ]
+  let shapes = [
+    Dot 3,
+    Dot 8,
+    Bar 4 4,
+    Bar 2 5,
+    Box 1 2 3,
+    Ring 5 2 9,
+    Tag "hi" 7,
+    Tag "lo" 7,
+  ]
+  let proj_val = project_sum items
+  let match_val = sum_shapes shapes
+  let class_val =
+    total_score [1, 2, 3, 4, 5]
+      + total_score [true, false, true]
+      + total_score [make_metric 2, make_metric 3]
+  say ("proj:" ++ show proj_val)
+  say ("match:" ++ show match_val)
+  say ("class:" ++ show class_val)

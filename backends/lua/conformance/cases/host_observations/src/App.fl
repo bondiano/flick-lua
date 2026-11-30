@@ -1,0 +1,34 @@
+// Independent Lua conformance case: host observations (from_host UTF-8 sanitization,
+// callback dispatch trace, and deterministic event-frame observation).
+module App exposing (handle_event, main, sanitize_host_str)
+
+import String
+
+foreign module inline """
+local events = {}
+local function record_obs(line)
+  events[#events + 1] = line
+end
+local function dump_obs()
+  return table.concat(events, "|")
+end
+"""
+
+record_obs : String -> Unit
+foreign pure record_obs from inline "record_obs"
+  arity 1
+
+@export "sanitize_host_str"
+sanitize_host_str : String -> String
+let sanitize_host_str s =
+  "len=" ++ show (String.length s) ++ ":val=" ++ s
+
+@export "handle_event"
+handle_event : String -> Int -> String
+let handle_event ev seq =
+  let line = ev ++ "#" ++ show seq
+  let _ = record_obs line
+  line
+
+main : Unit
+let main = ()

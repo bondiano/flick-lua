@@ -1,0 +1,11 @@
+nil_safe:3:Some(k_none):Some(k_some_none):Some(k_some_some):None:Some(None):Some(Some(9)):Some(false):Some(())
+nullable:None:Some(false):Some(true)
+optional:nil:false:true:nil:table
+multi:None,None|Some(7),None|Some(1),None,Some(false),Some(ok),None
+adjust:2:2
+varargs:4,1,nil,10,20|2,nil,false|3,nil,nil,5
+list_copy:3:1
+correlated:Ok(hello,5)|Err(no such file: missing)|Ok(false)|Ok(42,good)|Err(boom)
+this_handle:15:1:true:20:Box(20)
+callbacks:1:2:2:107:108:true:0:18:[42]
+exports:sum:42:15:25

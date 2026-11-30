@@ -1,0 +1,27 @@
+schema-version = 1
+
+[project]
+kind = "app"
+entry = "StatusAddon.Main"
+
+[dependencies]
+wow = { path = "../../packages/wow" }
+
+[build]
+environment = "lua/wow-retail"
+
+[build.backend]
+id = "flick/lua"
+version = "0.1.0"
+sha256 = "9bfea316f87a24736dc1fdb76153b71dfd408f066d44b94ba1c3aca58bafd6ea"
+component = "../../backends/lua/package/component.wasm"
+
+[target.lua]
+addon-name = "FlickStatus"
+addon-title = "Flick Status & Settings"
+addon-notes = "Versioned WoW host package settings and status addon fixture"
+addon-author = "Flick"
+addon-version = "0.1.0"
+saved-variables = ["FlickStatusDB"]
+saved-variables-per-character = ["FlickStatusCharDB"]
+addon-assets = ["ui/StatusPanel.xml"]

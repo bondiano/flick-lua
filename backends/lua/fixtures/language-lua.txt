@@ -1,0 +1,35 @@
+# The modules of tests/language the Lua target runs (`just kernel-lua`), each
+# compared with its report on JS: those whose pure tests reach only what the
+# Lua kernel has (#831). Their effect tests wait for the Lua runtime (#833).
+#
+# Remaining tests/language modules not yet in this list (first refusal on lua/love):
+# - Adts, FlnCodec, FlnEntity, Records, Schemas: `Schema.*` (`schemaAdtOf`, `schemaLiterals`, `schemaInt`, `schemaNumber`, `schemaRecursive`)
+# - Chunk, CollectionClasses, CollectionClassLaws: `Chunk.Core.*` (`chunkAppend`, `chunkConcat`, `isEmpty` from `flick:Chunk`)
+# - Collections, Loops, Patterns, Syntax: `Ir::Generator` (`for` comprehension generator lowering in `backends/lua/src/emit/`)
+# - EqInstances: `BigDecimal.*` (`decimalFromInteger`, `decimalFromString`, `decimalCompare`)
+# - Json, Options: `Json.*` / `Codec.*` (`jsonParse`, `jsonStringify`, `codecEncodeResult`, `codecDecodeResult`)
+# - OrderedMap, OrderedSet, PriorityQueue, Properties: `Test.property` / `Gen.*` (`testProperty`, `genInt`, `genPair`, `genList`)
+# - Time: `Duration.*` (`durationMillis`, `flick:Duration/toNanos`, `durationFormat`)
+Arenas
+Assertions
+BigInts
+Bytes
+ClassVariance
+Defects
+Effects
+Equality
+FixedWidth
+Fln
+Floats
+Functions
+GadtRows
+HashTries
+Ints
+Lists
+Mutation
+NumericBoundaries
+PriorityQueuePaths
+Recursion
+Seqs
+Show
+Strings

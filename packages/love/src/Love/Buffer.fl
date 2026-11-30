@@ -1,0 +1,859 @@
+/// Explicit mutable dense buffers for LÖVE simulations (`#841`):
+/// portable Array-of-Structs (`DenseBuffer a`) and Structure-of-Arrays (`Soa2D`)
+/// over dense 1-based Lua array tables with checked bounds, explicit capacity,
+/// explicit cloning (no hidden aliasing), active-iteration mutation guards, and
+/// deterministic release.
+///
+/// Works identically across Lua 5.1, LuaJIT (JIT on and `-joff`), and LÖVE 11.5
+/// without requiring LuaJIT `ffi`. For optional LuaJIT `ffi` + `love.data.newByteData`
+/// packed buffers, see `Love.FfiBuffer` (`@when "lua && love && ffi"`).
+@when "lua && love"
+module Love.Buffer exposing (
+  BufferError(..),
+  Bounds2D,
+  DenseBuffer,
+  Entity2D,
+  Soa2D,
+  max_buffer_capacity,
+  new_dense,
+  clone_dense,
+  dense_length,
+  dense_capacity,
+  dense_is_released,
+  dense_get,
+  dense_set,
+  dense_push,
+  dense_pop,
+  dense_swap_remove,
+  dense_clear,
+  dense_reserve,
+  dense_for_each,
+  dense_update_in_place,
+  release_dense,
+  new_soa2d,
+  clone_soa2d,
+  soa_length,
+  soa_capacity,
+  soa_is_released,
+  soa_push,
+  soa_get,
+  soa_set_pos,
+  soa_set_vel,
+  soa_swap_remove,
+  soa_clear,
+  soa_reserve,
+  soa_for_each_active,
+  soa_step_bounded,
+  aos_step_bounded,
+  release_soa2d,
+)
+
+/// Maximum element count permitted for a single dense simulation buffer.
+max_buffer_capacity : Int
+let max_buffer_capacity = 1048576
+
+/// Explicit bounds, capacity, lifetime, and borrow-aliasing errors.
+type BufferError =
+  | IndexOutOfBounds { index : Int; length : Int }
+  | NegativeCapacity Int
+  | CapacityExceeded { requested : Int; max_capacity : Int }
+  | BufferReleased String
+  | ConcurrentMutation String
+
+/// Axis-aligned 2D simulation bounds `[min_x..max_x] x [min_y..max_y]`.
+type alias Bounds2D = {
+  min_x : Float
+  max_x : Float
+  min_y : Float
+  max_y : Float
+}
+
+/// One 2D entity state for AoS vs SoA layout comparisons.
+type alias Entity2D = {
+  id : Int
+  x : Float
+  y : Float
+  vx : Float
+  vy : Float
+  flags : Int
+}
+
+/// Opaque mutable AoS dense buffer backed by a contiguous 1-based Lua array table.
+type DenseBuffer a
+
+/// Opaque mutable SoA 2D entity buffer backed by six contiguous 1-based Lua numeric arrays.
+type Soa2D
+
+foreign module inline """
+local function _buf_new_dense(cap)
+  return {
+    data = {},
+    len = 0,
+    cap = cap,
+    released = false,
+    iter_depth = 0,
+  }
+end
+
+local function _buf_clone_dense(b)
+  local copy = {}
+  local src = b.data
+  local n = b.len
+  for i = 1, n do
+    copy[i] = src[i]
+  end
+  return {
+    data = copy,
+    len = n,
+    cap = b.cap,
+    released = false,
+    iter_depth = 0,
+  }
+end
+
+local function _buf_len(b)
+  return b.len
+end
+
+local function _buf_cap(b)
+  return b.cap
+end
+
+local function _buf_released(b)
+  return b.released == true
+end
+
+local function _buf_iter_depth(b)
+  return b.iter_depth
+end
+
+local function _buf_raw_get(b, idx0)
+  return b.data[idx0 + 1]
+end
+
+local function _buf_raw_set(b, idx0, val)
+  b.data[idx0 + 1] = val
+end
+
+local function _buf_raw_push(b, val)
+  local next_len = b.len + 1
+  if next_len > b.cap then
+    local grown = b.cap * 2
+    if grown < next_len then
+      grown = next_len
+    end
+    b.cap = grown
+  end
+  b.data[next_len] = val
+  b.len = next_len
+  return next_len
+end
+
+local function _buf_raw_pop(b)
+  local n = b.len
+  local v = b.data[n]
+  b.data[n] = nil
+  b.len = n - 1
+  return v
+end
+
+local function _buf_raw_swap_remove(b, idx0)
+  local n = b.len
+  local pos = idx0 + 1
+  local removed = b.data[pos]
+  if pos < n then
+    b.data[pos] = b.data[n]
+  end
+  b.data[n] = nil
+  b.len = n - 1
+  return removed
+end
+
+local function _buf_raw_clear(b)
+  local d = b.data
+  for i = b.len, 1, -1 do
+    d[i] = nil
+  end
+  b.len = 0
+end
+
+local function _buf_raw_reserve(b, min_cap)
+  if min_cap > b.cap then
+    b.cap = min_cap
+  end
+end
+
+local function _buf_raw_release(b)
+  if not b.released then
+    local d = b.data
+    for i = b.len, 1, -1 do
+      d[i] = nil
+    end
+    b.len = 0
+    b.cap = 0
+    b.released = true
+  end
+end
+
+local function _buf_for_each(b, fn)
+  b.iter_depth = b.iter_depth + 1
+  local ok, err = pcall(function()
+    local d = b.data
+    local n = b.len
+    for i = 1, n do
+      fn(i - 1, d[i])
+    end
+  end)
+  b.iter_depth = b.iter_depth - 1
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local function _buf_update_in_place(b, fn)
+  b.iter_depth = b.iter_depth + 1
+  local ok, err = pcall(function()
+    local d = b.data
+    local n = b.len
+    for i = 1, n do
+      d[i] = fn(i - 1, d[i])
+    end
+  end)
+  b.iter_depth = b.iter_depth - 1
+  if not ok then
+    error(err, 0)
+  end
+end
+
+local function _soa_new(cap)
+  return {
+    ids = {},
+    xs = {},
+    ys = {},
+    vxs = {},
+    vys = {},
+    flags = {},
+    len = 0,
+    cap = cap,
+    released = false,
+    iter_depth = 0,
+  }
+end
+
+local function _soa_clone(s)
+  local n = s.len
+  local ids, xs, ys, vxs, vys, flags = {}, {}, {}, {}, {}, {}
+  for i = 1, n do
+    ids[i] = s.ids[i]
+    xs[i] = s.xs[i]
+    ys[i] = s.ys[i]
+    vxs[i] = s.vxs[i]
+    vys[i] = s.vys[i]
+    flags[i] = s.flags[i]
+  end
+  return {
+    ids = ids,
+    xs = xs,
+    ys = ys,
+    vxs = vxs,
+    vys = vys,
+    flags = flags,
+    len = n,
+    cap = s.cap,
+    released = false,
+    iter_depth = 0,
+  }
+end
+
+local function _soa_push(s, id, x, y, vx, vy, fl)
+  local n = s.len + 1
+  if n > s.cap then
+    local grown = s.cap * 2
+    if grown < n then
+      grown = n
+    end
+    s.cap = grown
+  end
+  s.ids[n] = id
+  s.xs[n] = x
+  s.ys[n] = y
+  s.vxs[n] = vx
+  s.vys[n] = vy
+  s.flags[n] = fl
+  s.len = n
+  return n
+end
+
+local function _soa_get_tuple(s, idx0)
+  local p = idx0 + 1
+  return s.ids[p], s.xs[p], s.ys[p], s.vxs[p], s.vys[p], s.flags[p]
+end
+
+local function _soa_set_pos(s, idx0, x, y)
+  local p = idx0 + 1
+  s.xs[p] = x
+  s.ys[p] = y
+end
+
+local function _soa_set_vel(s, idx0, vx, vy)
+  local p = idx0 + 1
+  s.vxs[p] = vx
+  s.vys[p] = vy
+end
+
+local function _soa_swap_remove_tuple(s, idx0)
+  local n = s.len
+  local p = idx0 + 1
+  local id, x, y, vx, vy, fl = s.ids[p], s.xs[p], s.ys[p], s.vxs[p], s.vys[p], s.flags[p]
+  if p < n then
+    s.ids[p] = s.ids[n]
+    s.xs[p] = s.xs[n]
+    s.ys[p] = s.ys[n]
+    s.vxs[p] = s.vxs[n]
+    s.vys[p] = s.vys[n]
+    s.flags[p] = s.flags[n]
+  end
+  s.ids[n] = nil
+  s.xs[n] = nil
+  s.ys[n] = nil
+  s.vxs[n] = nil
+  s.vys[n] = nil
+  s.flags[n] = nil
+  s.len = n - 1
+  return id, x, y, vx, vy, fl
+end
+
+local function _soa_clear(s)
+  for i = s.len, 1, -1 do
+    s.ids[i] = nil
+    s.xs[i] = nil
+    s.ys[i] = nil
+    s.vxs[i] = nil
+    s.vys[i] = nil
+    s.flags[i] = nil
+  end
+  s.len = 0
+end
+
+local function _soa_release(s)
+  if not s.released then
+    _soa_clear(s)
+    s.cap = 0
+    s.released = true
+  end
+end
+
+local function _soa_step_bounded(s, dt, min_x, max_x, min_y, max_y)
+  local xs, ys, vxs, vys, flags = s.xs, s.ys, s.vxs, s.vys, s.flags
+  local n = s.len
+  local bounces = 0
+  local sum = 0.0
+  for i = 1, n do
+    if flags[i] ~= 0 then
+      local nx = xs[i] + vxs[i] * dt
+      local ny = ys[i] + vys[i] * dt
+      if nx < min_x then
+        nx = min_x
+        vxs[i] = -vxs[i]
+        bounces = bounces + 1
+      elseif nx > max_x then
+        nx = max_x
+        vxs[i] = -vxs[i]
+        bounces = bounces + 1
+      end
+      if ny < min_y then
+        ny = min_y
+        vys[i] = -vys[i]
+        bounces = bounces + 1
+      elseif ny > max_y then
+        ny = max_y
+        vys[i] = -vys[i]
+        bounces = bounces + 1
+      end
+      xs[i] = nx
+      ys[i] = ny
+      sum = sum + nx + ny * 0.5
+    end
+  end
+  return bounces, sum
+end
+
+local function _soa_for_each_active(s, fn)
+  s.iter_depth = s.iter_depth + 1
+  local ok, err = pcall(function()
+    local ids, xs, ys, flags = s.ids, s.xs, s.ys, s.flags
+    local n = s.len
+    for i = 1, n do
+      local fl = flags[i]
+      if fl ~= 0 then
+        fn(i - 1, ids[i], xs[i], ys[i], fl)
+      end
+    end
+  end)
+  s.iter_depth = s.iter_depth - 1
+  if not ok then
+    error(err, 0)
+  end
+end
+"""
+
+raw_new_dense : Int ->{} DenseBuffer a
+foreign raw_new_dense from inline "_buf_new_dense"
+  arity 1
+
+raw_clone_dense : DenseBuffer a ->{} DenseBuffer a
+foreign raw_clone_dense from inline "_buf_clone_dense"
+  arity 1
+
+/// Current live element count of `buf`.
+dense_length : DenseBuffer a ->{} Int
+foreign dense_length from inline "_buf_len"
+  arity 1
+
+/// Current reserved capacity of `buf`.
+dense_capacity : DenseBuffer a ->{} Int
+foreign dense_capacity from inline "_buf_cap"
+  arity 1
+
+/// Whether `buf` has been explicitly released.
+dense_is_released : DenseBuffer a ->{} Bool
+foreign dense_is_released from inline "_buf_released"
+  arity 1
+
+raw_dense_iter_depth : DenseBuffer a ->{} Int
+foreign raw_dense_iter_depth from inline "_buf_iter_depth"
+  arity 1
+
+raw_dense_get : DenseBuffer a -> Int ->{} a
+foreign raw_dense_get from inline "_buf_raw_get"
+  arity 2
+
+raw_dense_set : DenseBuffer a -> Int -> a ->{} Unit
+foreign raw_dense_set from inline "_buf_raw_set"
+  arity 3
+
+raw_dense_push : DenseBuffer a -> a ->{} Int
+foreign raw_dense_push from inline "_buf_raw_push"
+  arity 2
+
+raw_dense_pop : DenseBuffer a ->{} a
+foreign raw_dense_pop from inline "_buf_raw_pop"
+  arity 1
+
+raw_dense_swap_remove : DenseBuffer a -> Int ->{} a
+foreign raw_dense_swap_remove from inline "_buf_raw_swap_remove"
+  arity 2
+
+raw_dense_clear : DenseBuffer a ->{} Unit
+foreign raw_dense_clear from inline "_buf_raw_clear"
+  arity 1
+
+raw_dense_reserve : DenseBuffer a -> Int ->{} Unit
+foreign raw_dense_reserve from inline "_buf_raw_reserve"
+  arity 2
+
+raw_dense_release : DenseBuffer a ->{} Unit
+foreign raw_dense_release from inline "_buf_raw_release"
+  arity 1
+
+raw_dense_for_each : DenseBuffer a -> (Int -> a ->{} Unit) ->{} Unit
+foreign raw_dense_for_each from inline "_buf_for_each"
+  arity 2
+  retention call
+
+raw_dense_update : DenseBuffer a -> (Int -> a ->{} a) ->{} Unit
+foreign raw_dense_update from inline "_buf_update_in_place"
+  arity 2
+  retention call
+
+check_cap : Int -> Result BufferError Int
+let check_cap cap =
+  if cap < 0 then
+    Err (NegativeCapacity cap)
+  else if cap > max_buffer_capacity then
+    Err (CapacityExceeded { requested = cap; max_capacity = max_buffer_capacity })
+  else
+    Ok cap
+
+check_dense_live : String -> DenseBuffer a ->{} Result BufferError Unit
+let check_dense_live op buf = if dense_is_released buf then Err (BufferReleased op) else Ok ()
+
+check_dense_mutable : String -> DenseBuffer a ->{} Result BufferError Unit
+let check_dense_mutable op buf =
+  if dense_is_released buf then
+    Err (BufferReleased op)
+  else if raw_dense_iter_depth buf > 0 then
+    Err (ConcurrentMutation op)
+  else
+    Ok ()
+
+/// Allocates a new mutable AoS dense buffer with initial `capacity` (`0..=max_buffer_capacity`).
+new_dense : Int ->{} Result BufferError (DenseBuffer a)
+let new_dense capacity =
+  match check_cap capacity with
+  | Err e -> Err e
+  | Ok cap -> Ok (raw_new_dense cap)
+
+/// Creates an independent shallow copy of `buf` (explicit ownership; never aliases `buf`'s backing storage).
+clone_dense : DenseBuffer a ->{} Result BufferError (DenseBuffer a)
+let clone_dense buf =
+  match check_dense_live "clone_dense" buf with
+  | Err e -> Err e
+  | Ok () -> Ok (raw_clone_dense buf)
+
+/// Reads the element at zero-based `index`, returning `IndexOutOfBounds` when `index < 0 || index >= length`.
+dense_get : DenseBuffer a -> Int ->{} Result BufferError a
+let dense_get buf index =
+  match check_dense_live "dense_get" buf with
+  | Err e -> Err e
+  | Ok () ->
+    let len = dense_length buf
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      Ok (raw_dense_get buf index)
+
+/// Replaces the element at zero-based `index` in place.
+dense_set : DenseBuffer a -> Int -> a ->{} Result BufferError Unit
+let dense_set buf index value =
+  match check_dense_live "dense_set" buf with
+  | Err e -> Err e
+  | Ok () ->
+    let len = dense_length buf
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      raw_dense_set buf index value
+      Ok ()
+
+/// Appends `value` to the end of `buf`, growing capacity geometrically up to `max_buffer_capacity`.
+dense_push : DenseBuffer a -> a ->{} Result BufferError Int
+let dense_push buf value =
+  match check_dense_mutable "dense_push" buf with
+  | Err e -> Err e
+  | Ok () ->
+    let len = dense_length buf
+    if len >= max_buffer_capacity then
+      Err (CapacityExceeded { requested = len + 1; max_capacity = max_buffer_capacity })
+    else
+      Ok (raw_dense_push buf value)
+
+/// Removes and returns the last element, or `None` when empty, clearing the vacated tail slot.
+dense_pop : DenseBuffer a ->{} Result BufferError (Option a)
+let dense_pop buf =
+  match check_dense_mutable "dense_pop" buf with
+  | Err e -> Err e
+  | Ok () -> if dense_length buf == 0 then Ok None else Ok (Some (raw_dense_pop buf))
+
+/// O(1) unordered removal at zero-based `index`, moving the tail element into `index` without leaving `nil` holes.
+dense_swap_remove : DenseBuffer a -> Int ->{} Result BufferError a
+let dense_swap_remove buf index =
+  match check_dense_mutable "dense_swap_remove" buf with
+  | Err e -> Err e
+  | Ok () ->
+    let len = dense_length buf
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      Ok (raw_dense_swap_remove buf index)
+
+/// Clears all elements while retaining reserved `capacity`.
+dense_clear : DenseBuffer a ->{} Result BufferError Unit
+let dense_clear buf =
+  match check_dense_mutable "dense_clear" buf with
+  | Err e -> Err e
+  | Ok () ->
+    raw_dense_clear buf
+    Ok ()
+
+/// Ensures `capacity >= min_capacity` without changing `length`.
+dense_reserve : DenseBuffer a -> Int ->{} Result BufferError Unit
+let dense_reserve buf min_capacity =
+  match check_dense_mutable "dense_reserve" buf with
+  | Err e -> Err e
+  | Ok () ->
+    match check_cap min_capacity with
+    | Err e -> Err e
+    | Ok cap ->
+      raw_dense_reserve buf cap
+      Ok ()
+
+/// Iterates in index order `0..length - 1` while guarding against structural mutation (`push`/`pop`/`swap_remove`/`clear`/`release`).
+dense_for_each : DenseBuffer a -> (Int -> a ->{} Unit) ->{} Result BufferError Unit
+let dense_for_each buf step =
+  match check_dense_live "dense_for_each" buf with
+  | Err e -> Err e
+  | Ok () ->
+    raw_dense_for_each buf step
+    Ok ()
+
+/// Updates every element in place in index order `0..length - 1` while guarding against structural mutation.
+dense_update_in_place : DenseBuffer a -> (Int -> a ->{} a) ->{} Result BufferError Unit
+let dense_update_in_place buf step =
+  match check_dense_live "dense_update_in_place" buf with
+  | Err e -> Err e
+  | Ok () ->
+    raw_dense_update buf step
+    Ok ()
+
+/// Explicitly releases `buf` (idempotent); subsequent operations return `Err (BufferReleased ...)`.
+release_dense : DenseBuffer a ->{} Result BufferError Unit
+let release_dense buf =
+  if raw_dense_iter_depth buf > 0 then
+    Err (ConcurrentMutation "release_dense")
+  else
+    raw_dense_release buf
+    Ok ()
+
+// --- SoA 2D entity buffer ---
+
+raw_soa_new : Int ->{} Soa2D
+foreign raw_soa_new from inline "_soa_new"
+  arity 1
+
+raw_soa_clone : Soa2D ->{} Soa2D
+foreign raw_soa_clone from inline "_soa_clone"
+  arity 1
+
+/// Current live entity count of `soa`.
+soa_length : Soa2D ->{} Int
+foreign soa_length from inline "_buf_len"
+  arity 1
+
+/// Current reserved capacity of `soa`.
+soa_capacity : Soa2D ->{} Int
+foreign soa_capacity from inline "_buf_cap"
+  arity 1
+
+/// Whether `soa` has been explicitly released.
+soa_is_released : Soa2D ->{} Bool
+foreign soa_is_released from inline "_buf_released"
+  arity 1
+
+raw_soa_iter_depth : Soa2D ->{} Int
+foreign raw_soa_iter_depth from inline "_buf_iter_depth"
+  arity 1
+
+raw_soa_push : Soa2D -> Int -> Float -> Float -> Float -> Float -> Int ->{} Int
+foreign raw_soa_push from inline "_soa_push"
+  arity 7
+
+raw_soa_get : Soa2D -> Int ->{} (Int, Float, Float, Float, Float, Int)
+foreign raw_soa_get from inline "_soa_get_tuple"
+  arity 2
+  returns multi
+
+raw_soa_set_pos : Soa2D -> Int -> Float -> Float ->{} Unit
+foreign raw_soa_set_pos from inline "_soa_set_pos"
+  arity 4
+
+raw_soa_set_vel : Soa2D -> Int -> Float -> Float ->{} Unit
+foreign raw_soa_set_vel from inline "_soa_set_vel"
+  arity 4
+
+raw_soa_swap_remove : Soa2D -> Int ->{} (Int, Float, Float, Float, Float, Int)
+foreign raw_soa_swap_remove from inline "_soa_swap_remove_tuple"
+  arity 2
+  returns multi
+
+raw_soa_clear : Soa2D ->{} Unit
+foreign raw_soa_clear from inline "_soa_clear"
+  arity 1
+
+raw_soa_reserve : Soa2D -> Int ->{} Unit
+foreign raw_soa_reserve from inline "_buf_raw_reserve"
+  arity 2
+
+raw_soa_release : Soa2D ->{} Unit
+foreign raw_soa_release from inline "_soa_release"
+  arity 1
+
+raw_soa_step : Soa2D -> Float -> Float -> Float -> Float -> Float ->{} (Int, Float)
+foreign raw_soa_step from inline "_soa_step_bounded"
+  arity 6
+  returns multi
+
+check_soa_live : String -> Soa2D ->{} Result BufferError Unit
+let check_soa_live op soa = if soa_is_released soa then Err (BufferReleased op) else Ok ()
+
+check_soa_mutable : String -> Soa2D ->{} Result BufferError Unit
+let check_soa_mutable op soa =
+  if soa_is_released soa then
+    Err (BufferReleased op)
+  else if raw_soa_iter_depth soa > 0 then
+    Err (ConcurrentMutation op)
+  else
+    Ok ()
+
+/// Allocates a new mutable SoA 2D entity buffer with initial `capacity`.
+new_soa2d : Int ->{} Result BufferError Soa2D
+let new_soa2d capacity =
+  match check_cap capacity with
+  | Err e -> Err e
+  | Ok cap -> Ok (raw_soa_new cap)
+
+/// Creates an independent copy of `soa` with separate parallel arrays.
+clone_soa2d : Soa2D ->{} Result BufferError Soa2D
+let clone_soa2d soa =
+  match check_soa_live "clone_soa2d" soa with
+  | Err e -> Err e
+  | Ok () -> Ok (raw_soa_clone soa)
+
+/// Appends an `Entity2D` into the parallel SoA arrays.
+soa_push : Soa2D -> Entity2D ->{} Result BufferError Int
+let soa_push soa ent =
+  match check_soa_mutable "soa_push" soa with
+  | Err e -> Err e
+  | Ok () ->
+    let len = soa_length soa
+    if len >= max_buffer_capacity then
+      Err (CapacityExceeded { requested = len + 1; max_capacity = max_buffer_capacity })
+    else
+      Ok (raw_soa_push soa ent.id ent.x ent.y ent.vx ent.vy ent.flags)
+
+/// Reads the `Entity2D` at zero-based `index`.
+soa_get : Soa2D -> Int ->{} Result BufferError Entity2D
+let soa_get soa index =
+  match check_soa_live "soa_get" soa with
+  | Err e -> Err e
+  | Ok () ->
+    let len = soa_length soa
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      let (id, x, y, vx, vy, flags) = raw_soa_get soa index
+      Ok { id = id; x = x; y = y; vx = vx; vy = vy; flags = flags }
+
+/// Updates `(x, y)` in place at zero-based `index` without allocating a record.
+soa_set_pos : Soa2D -> Int -> Float -> Float ->{} Result BufferError Unit
+let soa_set_pos soa index x y =
+  match check_soa_live "soa_set_pos" soa with
+  | Err e -> Err e
+  | Ok () ->
+    let len = soa_length soa
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      raw_soa_set_pos soa index x y
+      Ok ()
+
+/// Updates `(vx, vy)` in place at zero-based `index` without allocating a record.
+soa_set_vel : Soa2D -> Int -> Float -> Float ->{} Result BufferError Unit
+let soa_set_vel soa index vx vy =
+  match check_soa_live "soa_set_vel" soa with
+  | Err e -> Err e
+  | Ok () ->
+    let len = soa_length soa
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      raw_soa_set_vel soa index vx vy
+      Ok ()
+
+/// O(1) swap-remove at zero-based `index` across all parallel SoA arrays.
+soa_swap_remove : Soa2D -> Int ->{} Result BufferError Entity2D
+let soa_swap_remove soa index =
+  match check_soa_mutable "soa_swap_remove" soa with
+  | Err e -> Err e
+  | Ok () ->
+    let len = soa_length soa
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      let (id, x, y, vx, vy, flags) = raw_soa_swap_remove soa index
+      Ok { id = id; x = x; y = y; vx = vx; vy = vy; flags = flags }
+
+/// Clears all entities while retaining reserved `capacity`.
+soa_clear : Soa2D ->{} Result BufferError Unit
+let soa_clear soa =
+  match check_soa_mutable "soa_clear" soa with
+  | Err e -> Err e
+  | Ok () ->
+    raw_soa_clear soa
+    Ok ()
+
+/// Ensures `capacity >= min_capacity` on `soa`.
+soa_reserve : Soa2D -> Int ->{} Result BufferError Unit
+let soa_reserve soa min_capacity =
+  match check_soa_mutable "soa_reserve" soa with
+  | Err e -> Err e
+  | Ok () ->
+    match check_cap min_capacity with
+    | Err e -> Err e
+    | Ok cap ->
+      raw_soa_reserve soa cap
+      Ok ()
+
+raw_soa_for_each_active : Soa2D -> (Int -> Int -> Float -> Float -> Int ->{} Unit) ->{} Unit
+foreign raw_soa_for_each_active from inline "_soa_for_each_active"
+  arity 2
+  retention call
+
+/// Visits every active (`flags != 0`) entity `(index, id, x, y, flags)` in `soa` while
+/// guarding `soa` against concurrent structural mutation (`ConcurrentMutation`).
+soa_for_each_active :
+  Soa2D -> (Int -> Int -> Float -> Float -> Int ->{} Unit) ->{} Result BufferError Unit
+let soa_for_each_active soa visitor =
+  match check_soa_live "soa_for_each_active" soa with
+  | Err e -> Err e
+  | Ok () ->
+    raw_soa_for_each_active soa visitor
+    Ok ()
+
+/// Steps all active (`flags != 0`) entities in `soa` by `dt` within `bounds`
+/// with elastic boundary reflection, returning `(bounce_count, position_checksum)` with zero temporary allocations.
+soa_step_bounded : Soa2D -> Float -> Bounds2D ->{} Result BufferError (Int, Float)
+let soa_step_bounded soa dt bounds =
+  match check_soa_live "soa_step_bounded" soa with
+  | Err e -> Err e
+  | Ok () -> Ok (raw_soa_step soa dt bounds.min_x bounds.max_x bounds.min_y bounds.max_y)
+
+/// Equivalent AoS bounded Euler step over `DenseBuffer Entity2D`, preserving identical numeric,
+/// bounce, and checksum results as `soa_step_bounded` so AoS vs SoA vs FFI layouts can be compared directly.
+aos_step_bounded : DenseBuffer Entity2D -> Float -> Bounds2D ->{} Result BufferError (Int, Float)
+let aos_step_bounded buf dt bounds =
+  match check_dense_live "aos_step_bounded" buf with
+  | Err e -> Err e
+  | Ok () ->
+    let min_x = bounds.min_x
+    let max_x = bounds.max_x
+    let min_y = bounds.min_y
+    let max_y = bounds.max_y
+    let n = dense_length buf
+    loop : Int -> Int -> Float ->{} (Int, Float)
+    let rec loop i bounces sum =
+      if i >= n then
+        (bounces, sum)
+      else
+        let ent = raw_dense_get buf i
+        if ent.flags == 0 then
+          loop (i + 1) bounces sum
+        else
+          let rx = ent.x + ent.vx * dt
+          let (nx, nvx, bx) =
+            if rx < min_x then
+              (min_x, 0.0 - ent.vx, 1)
+            else if rx > max_x then
+              (max_x, 0.0 - ent.vx, 1)
+            else
+              (rx, ent.vx, 0)
+          let ry = ent.y + ent.vy * dt
+          let (ny, nvy, by) =
+            if ry < min_y then
+              (min_y, 0.0 - ent.vy, 1)
+            else if ry > max_y then
+              (max_y, 0.0 - ent.vy, 1)
+            else
+              (ry, ent.vy, 0)
+          raw_dense_set buf i { ent with x = nx; y = ny; vx = nvx; vy = nvy }
+          loop (i + 1) (bounces + bx + by) (sum + nx + ny * 0.5)
+    Ok (loop 0 0 0.0)
+
+/// Explicitly releases `soa` (idempotent).
+release_soa2d : Soa2D ->{} Result BufferError Unit
+let release_soa2d soa =
+  if raw_soa_iter_depth soa > 0 then
+    Err (ConcurrentMutation "release_soa2d")
+  else
+    raw_soa_release soa
+    Ok ()

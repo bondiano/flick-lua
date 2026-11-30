@@ -1,0 +1,74 @@
+{
+  "lua.zero_alloc_numeric.release.alloc_bytes": {
+    "better": "lower",
+    "unit": "bytes",
+    "budget": 0,
+    "tolerance": 0
+  },
+  "lua.zero_alloc_numeric.release.app_bytes": {
+    "better": "lower",
+    "unit": "bytes",
+    "budget": 1000,
+    "tolerance": 0.15
+  },
+  "lua.zero_alloc_numeric.release.lua51.p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 65,
+    "tolerance": 0.35
+  },
+  "lua.zero_alloc_numeric.release.luajit_on.p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 8,
+    "tolerance": 0.35
+  },
+  "lua.zero_alloc_numeric.release.luajit_off.p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 40,
+    "tolerance": 0.35
+  },
+  "lua.sync_handler_loop.release.coroutines": {
+    "better": "lower",
+    "unit": "coroutines",
+    "budget": 0,
+    "tolerance": 0
+  },
+  "lua.sync_handler_loop.release.lua51.p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 12,
+    "tolerance": 0.35
+  },
+  "lua.wow_event_burst.release.lua51.sim_p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 55,
+    "tolerance": 0.35
+  },
+  "lua.wow_event_burst.release.lua51.ui_p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 2.5,
+    "tolerance": 0.35
+  },
+  "lua.love_scene_render.release.love.sim_p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 32,
+    "tolerance": 0.35
+  },
+  "lua.love_scene_render.release.love.render_submit_p50_ms": {
+    "better": "lower",
+    "unit": "ms",
+    "budget": 3.5,
+    "tolerance": 0.35
+  },
+  "lua.love_scene_render.love.getstats_alloc_bytes": {
+    "better": "lower",
+    "unit": "bytes",
+    "budget": 0,
+    "tolerance": 0
+  }
+}

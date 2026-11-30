@@ -1,0 +1,33 @@
+[package]
+name = "flick-backend-lua"
+description = "The Flick Lua backend: host profiles, target checks and Lua chunks for World of Warcraft, LÖVE 2D, and embedded Lua hosts"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# What the component's descriptor accepts; a test keeps the two equal.
+[package.metadata.flick]
+backend-api = { minimum = "0.1.0", maximum-exclusive = "0.2.0" }
+ir = { minimum = "0.19.0", maximum-exclusive = "0.20.0" }
+
+[features]
+guest = []
+
+[dependencies]
+flick-backend.workspace = true
+flick-backend-support.workspace = true
+flick-ffi.workspace = true
+flick-ir.workspace = true
+flick-pretty.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

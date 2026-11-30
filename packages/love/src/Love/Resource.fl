@@ -1,0 +1,208 @@
+/// Scoped ownership and conservative reference-counted sharing for opaque LÖVE
+/// 11.5 resources (`Image`, `Quad`, `Canvas`, `Font`, `Source`, `SoundData`,
+/// `ImageData`, `World`).
+///
+/// Design rules:
+/// - `Owned a` has a single deterministic release (`release_owned`) guarded so
+///   the underlying host handle is released at most once.
+/// - `Shared a` uses explicit reference counting (`share`, `retain`,
+///   `release_shared`, `retain_in_pool`) so no alias that is still live is
+///   ever prematurely released.
+/// - `Pool` tracks registered finalizers in strict LIFO order so scene restart
+///   and accepted `love.quit` release owned resources cleanly and keep live
+///   resource counts bounded.
+@when "lua && love"
+module Love.Resource exposing (
+  Owned,
+  Shared,
+  Pool,
+  own,
+  value,
+  is_released,
+  release_owned,
+  share,
+  shared_value,
+  shared_refcount,
+  shared_is_released,
+  retain,
+  release_shared,
+  new_pool,
+  register,
+  own_in_pool,
+  retain_in_pool,
+  pool_count,
+  pool_is_closed,
+  close_pool,
+)
+
+import List
+import Ref
+
+/// An owned opaque LÖVE handle with single, idempotent release semantics.
+opaque type Owned a =
+  | Owned {
+    handle : a
+    released : Ref Bool
+    releaser : a ->{} Unit
+  }
+
+/// A conservatively shared opaque LÖVE handle. The host resource is released
+/// only when its explicit reference count drops to zero, preventing premature
+/// release while any alias remains in use.
+opaque type Shared a =
+  | Shared {
+    handle : a
+    refs : Ref Int
+    released : Ref Bool
+    releaser : a ->{} Unit
+  }
+
+/// A LIFO release pool for root or scene-scoped LÖVE resources and listeners.
+opaque type Pool =
+  | Pool {
+    finalizers : Ref (List (Unit ->{} Unit))
+    closed : Ref Bool
+    live : Ref Int
+  }
+
+/// Wraps a freshly created opaque host handle with its explicit releaser.
+own : a^{} -> (a ->{} Unit) ->{} Owned a
+let own handle releaser =
+  Owned {
+    handle = handle
+    released = Ref.make false
+    releaser = releaser
+  }
+
+/// Borrows the underlying host handle from an `Owned` resource.
+value : Owned a -> a
+let value owned =
+  match owned with
+  | Owned r -> r.handle
+
+/// Whether `owned` has already been released.
+is_released : Owned a ->{} Bool
+let is_released owned =
+  match owned with
+  | Owned r -> Ref.get r.released
+
+/// Releases `owned` at most once (idempotent on repeated calls).
+release_owned : Owned a ->{} Unit
+let release_owned owned =
+  match owned with
+  | Owned r ->
+    if not (Ref.get r.released) then
+      Ref.set r.released true
+      r.releaser r.handle
+
+/// Wraps an opaque host handle for conservative shared ownership (initial
+/// reference count 1).
+share : a^{} -> (a ->{} Unit) ->{} Shared a
+let share handle releaser =
+  Shared {
+    handle = handle
+    refs = Ref.make 1
+    released = Ref.make false
+    releaser = releaser
+  }
+
+/// Borrows the underlying host handle from a `Shared` resource.
+shared_value : Shared a -> a
+let shared_value shared =
+  match shared with
+  | Shared r -> r.handle
+
+/// Current live reference count of a `Shared` resource.
+shared_refcount : Shared a ->{} Int
+let shared_refcount shared =
+  match shared with
+  | Shared r -> Ref.get r.refs
+
+/// Whether the underlying host handle of `shared` has been released.
+shared_is_released : Shared a ->{} Bool
+let shared_is_released shared =
+  match shared with
+  | Shared r -> Ref.get r.released
+
+/// Increments the reference count of `shared`, returning an alias that keeps
+/// the underlying handle alive until released.
+retain : (Shared a)^c ->{} (Shared a)^c
+let retain shared =
+  match shared with
+  | Shared r ->
+    if not (Ref.get r.released) then Ref.update r.refs (fun n -> n + 1)
+    shared
+
+/// Decrements the reference count of `shared`, releasing the host handle
+/// exactly once when the last alias releases it.
+release_shared : Shared a ->{} Unit
+let release_shared shared =
+  match shared with
+  | Shared r ->
+    if not (Ref.get r.released) then
+      let remaining = Ref.get r.refs - 1
+      Ref.set r.refs remaining
+      if remaining <= 0 then
+        Ref.set r.released true
+        r.releaser r.handle
+
+/// Creates an empty LIFO resource pool.
+new_pool : Unit ->{} Pool
+let new_pool () =
+  Pool {
+    finalizers = Ref.make []
+    closed = Ref.make false
+    live = Ref.make 0
+  }
+
+/// Registers an explicit cleanup action with `pool` (run in LIFO order when
+/// `close_pool` executes). If `pool` is already closed, runs `cleanup` immediately.
+register : Pool -> (Unit ->{} Unit) ->{} Unit
+let register pool cleanup =
+  match pool with
+  | Pool r ->
+    if Ref.get r.closed then
+      cleanup ()
+    else
+      Ref.update r.live (fun n -> n + 1)
+      Ref.update r.finalizers (fun xs -> [cleanup] ++ xs)
+
+/// Wraps `handle` as an `Owned` resource and registers its release in `pool`.
+own_in_pool : Pool -> a^{} -> (a ->{} Unit) ->{} Owned a
+let own_in_pool pool handle releaser =
+  let owned = own handle releaser
+  register pool (fun () -> release_owned owned)
+  owned
+
+/// Retains an alias to `shared` for the lifetime of `pool`, releasing only
+/// that alias when `pool` closes (never releasing while other aliases remain).
+retain_in_pool : Pool -> (Shared a)^{} ->{} Shared a
+let retain_in_pool pool shared =
+  let alias = retain shared
+  register pool (fun () -> release_shared alias)
+  alias
+
+/// Number of live registered entries currently held by `pool`.
+pool_count : Pool ->{} Int
+let pool_count pool =
+  match pool with
+  | Pool r -> Ref.get r.live
+
+/// Whether `pool` has been closed.
+pool_is_closed : Pool ->{} Bool
+let pool_is_closed pool =
+  match pool with
+  | Pool r -> Ref.get r.closed
+
+/// Closes `pool` at most once, running every registered cleanup in strict LIFO
+/// order and resetting the live count to zero.
+close_pool : Pool ->{} Unit
+let close_pool pool =
+  match pool with
+  | Pool r ->
+    if not (Ref.get r.closed) then
+      Ref.set r.closed true
+      let items = Ref.get r.finalizers
+      Ref.set r.finalizers []
+      Ref.set r.live 0
+      List.each_effect (fun (f : Unit ->{} Unit) -> f ()) items

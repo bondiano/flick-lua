@@ -1,0 +1,5 @@
+cold=0:8:9
+tail_abort=34|pre,ens,rel:r2,def:false,rel:r1,arm:halt:aborted
+control=["x", "y"]|fin:d2,fin:d1:disc:cut|double_die=true
+prov_lazy_catch=out,in,out|0:15:15:1|ok:7|err:host_neg_-7
+sync_zero_co=sum:19900:coroutines:0

@@ -1,0 +1,1060 @@
+/// Explicit LÖVE 11.5 atlas/`Quad`, persistent `SpriteBatch`/`Mesh` dirty-invalidation,
+/// and draw-order-preserving submission helpers (`#841`).
+///
+/// Ordering and batching contracts:
+/// - Default draw helpers (`OrderedDrawItem`, `execute_ordered_pass`, `SpriteBatchBuffer`,
+///   `MeshBuffer`) preserve exact submission order across sprites, alpha overlaps, color
+///   changes, and blend-mode changes — never silently reordering user draw calls.
+/// - Reorderable batching (`ReorderableSprite`, `execute_opt_in_reordered_pass`) is an
+///   explicit opt-in contract sorting stably by `(z_layer, atlas_key, quad_id)` only
+///   when the caller chooses that render domain.
+/// - `SpriteBatchBuffer` and `MeshBuffer` retain a `Shared Image` alias on the backing
+///   atlas texture and rebuild GPU/CPU vertex buffers ONLY when marked dirty
+///   (`mark_sprite_batch_dirty`, `stage_sprites`, `mark_mesh_dirty`, `stage_mesh_quads`).
+///   Clean frames draw persistent batches with zero vertex repopulation.
+@when "lua && love"
+module Love.Batch exposing (
+  BatchError(..),
+  QuadRect,
+  QuadAtlas,
+  SpriteSpec,
+  SpriteBatchBuffer,
+  ColoredQuadSpec,
+  MeshBuffer,
+  OrderedDrawItem(..),
+  ReorderableSprite,
+  new_atlas,
+  atlas_dimensions,
+  atlas_quad_count,
+  atlas_has_quad,
+  atlas_is_released,
+  define_quad,
+  define_grid,
+  draw_atlas_quad,
+  release_atlas,
+  new_sprite_batch_buffer,
+  sprite_batch_capacity,
+  sprite_batch_count,
+  sprite_batch_rebuilds,
+  sprite_batch_is_dirty,
+  sprite_batch_is_released,
+  mark_sprite_batch_dirty,
+  stage_sprites,
+  sync_soa2d_to_batch,
+  flush_sprite_batch_if_dirty,
+  draw_sprite_batch_buffer,
+  release_sprite_batch_buffer,
+  new_mesh_buffer,
+  mesh_max_quads,
+  mesh_quad_count,
+  mesh_rebuilds,
+  mesh_is_dirty,
+  mesh_is_released,
+  mark_mesh_dirty,
+  stage_mesh_quads,
+  flush_mesh_if_dirty,
+  draw_mesh_buffer,
+  release_mesh_buffer,
+  execute_ordered_pass,
+  execute_opt_in_reordered_pass,
+)
+
+import Int
+import List
+import Love.Buffer exposing (BufferError, Soa2D, soa_for_each_active, soa_length)
+import Love.Graphics exposing (
+  GraphicsError(..),
+  Image,
+  Mesh,
+  Quad,
+  SpriteBatch,
+  draw_mesh,
+  draw_quad,
+  draw_sprite_batch,
+  new_mesh_quads,
+  new_quad,
+  new_sprite_batch,
+  require_graphics,
+  set_blend_mode,
+  set_color,
+)
+import Love.Resource exposing (
+  Shared,
+  release_shared,
+  retain,
+  shared_value,
+)
+import Ref
+
+/// Explicit batching, atlas lookup, capacity, or lifecycle error.
+type BatchError =
+  | BatchGraphicsError GraphicsError
+  | BatchBufferError BufferError
+  | UnknownQuadId Int
+  | InvalidBatchCapacity Int
+  | BatchCapacityExceeded { requested : Int; capacity : Int }
+  | BatchReleased String
+
+/// Sub-rectangle `(x, y, w, h)` within an atlas texture.
+type alias QuadRect = {
+  x : Float
+  y : Float
+  w : Float
+  h : Float
+}
+
+/// Sprite placement entry within a `QuadAtlas`-backed `SpriteBatchBuffer`.
+type alias SpriteSpec = {
+  quad_id : Int
+  x : Float
+  y : Float
+  r : Float
+  sx : Float
+  sy : Float
+}
+
+/// Textured/colored axis-aligned quad entry for a persistent `MeshBuffer`.
+type alias ColoredQuadSpec = {
+  x : Float
+  y : Float
+  w : Float
+  h : Float
+  u0 : Float
+  v0 : Float
+  u1 : Float
+  v1 : Float
+  r : Float
+  g : Float
+  b : Float
+  a : Float
+}
+
+type RawAtlas
+type RawSpriteBatchBuf
+type RawMeshBuf
+
+/// Opaque atlas retaining a `Shared Image` in Flick and owning indexed `Quad` handles.
+opaque type QuadAtlas =
+  | QuadAtlas {
+    shared_img : (Shared Image)^{}
+    raw : RawAtlas
+    released : Ref Bool
+  }
+
+/// Opaque persistent `SpriteBatch` wrapper with explicit dirty invalidation.
+opaque type SpriteBatchBuffer =
+  | SpriteBatchBuffer {
+    atlas : QuadAtlas
+    shared_img : (Shared Image)^{}
+    raw : RawSpriteBatchBuf
+    released : Ref Bool
+  }
+
+/// Opaque persistent triangle `Mesh` wrapper with explicit dirty invalidation and vertex table reuse.
+opaque type MeshBuffer =
+  | MeshBuffer {
+    shared_img : (Option ((Shared Image)^{}))^{}
+    raw : RawMeshBuf
+    released : Ref Bool
+  }
+
+/// Default order-preserving render pass item. Executed strictly in submission order.
+type OrderedDrawItem =
+  | DrawAtlasQuad {
+    atlas : QuadAtlas
+    quad_id : Int
+    x : Float
+    y : Float
+    sx : Float
+    sy : Float
+    tag : Int
+  }
+  | SetPassColor {
+    r : Float
+    g : Float
+    b : Float
+    a : Float
+    tag : Int
+  }
+  | SetPassBlend {
+    mode : String
+    tag : Int
+  }
+
+/// Explicit opt-in sprite descriptor authorizing stable sort by `(z_layer, atlas_key, quad_id)`
+/// to coalesce texture switches within each `z_layer`. Never use when translucent overlap order
+/// between different atlases in the same `z_layer` matters.
+type alias ReorderableSprite = {
+  z_layer : Int
+  atlas_key : Int
+  atlas : QuadAtlas
+  quad_id : Int
+  x : Float
+  y : Float
+  sx : Float
+  sy : Float
+  tag : Int
+}
+
+foreign module inline """
+local function _atlas_new(raw_img, sw, sh)
+  return {
+    raw_img = raw_img,
+    sw = sw,
+    sh = sh,
+    quads = {},
+    ids = {},
+    count = 0,
+    released = false,
+  }
+end
+
+local function _atlas_dims(a)
+  return a.sw, a.sh
+end
+
+local function _atlas_count(a)
+  return a.count
+end
+
+local function _atlas_has_quad(a, qid)
+  return (not a.released) and a.quads[qid] ~= nil
+end
+
+local function _atlas_raw_quad(a, qid)
+  return a.quads[qid]
+end
+
+local function _atlas_raw_img(a)
+  return a.raw_img
+end
+
+local function _atlas_put_quad(a, qid, quad)
+  local prev = a.quads[qid]
+  if prev ~= nil then
+    prev:release()
+  else
+    a.count = a.count + 1
+    a.ids[#a.ids + 1] = qid
+  end
+  a.quads[qid] = quad
+end
+
+local function _atlas_release(a)
+  if not a.released then
+    a.released = true
+    local ids = a.ids
+    local qs = a.quads
+    for i = 1, #ids do
+      local k = ids[i]
+      local q = qs[k]
+      if q ~= nil then
+        q:release()
+        qs[k] = nil
+      end
+      ids[i] = nil
+    end
+    a.count = 0
+    a.raw_img = nil
+  end
+end
+
+local function _sbb_new(sb, cap)
+  return {
+    sb = sb,
+    cap = cap,
+    staged_q = {},
+    staged_x = {},
+    staged_y = {},
+    staged_r = {},
+    staged_sx = {},
+    staged_sy = {},
+    staged_len = 0,
+    count = 0,
+    rebuilds = 0,
+    dirty = true,
+    released = false,
+  }
+end
+
+local function _sbb_cap(b) return b.cap end
+local function _sbb_count(b) return b.count end
+local function _sbb_rebuilds(b) return b.rebuilds end
+local function _sbb_dirty(b) return b.dirty == true end
+local function _sbb_raw_sb(b) return b.sb end
+
+local function _sbb_mark_dirty(b)
+  if not b.released then
+    b.dirty = true
+  end
+end
+
+local function _sbb_clear_staged(b)
+  b.staged_len = 0
+  b.dirty = true
+end
+
+local function _sbb_push_staged(b, quad, x, y, r, sx, sy)
+  local n = b.staged_len + 1
+  b.staged_q[n] = quad
+  b.staged_x[n] = x
+  b.staged_y[n] = y
+  b.staged_r[n] = r
+  b.staged_sx[n] = sx
+  b.staged_sy[n] = sy
+  b.staged_len = n
+end
+
+local function _sbb_flush(b)
+  if not b.dirty then
+    return false
+  end
+  local sb = b.sb
+  sb:clear()
+  local n = b.staged_len
+  local sq, sx, sy, sr, ssx, ssy =
+    b.staged_q, b.staged_x, b.staged_y, b.staged_r, b.staged_sx, b.staged_sy
+  for i = 1, n do
+    sb:add(sq[i], sx[i], sy[i], sr[i], ssx[i], ssy[i])
+  end
+  b.count = n
+  b.rebuilds = b.rebuilds + 1
+  b.dirty = false
+  return true
+end
+
+local function _sbb_release(b)
+  if not b.released then
+    b.released = true
+    b.dirty = false
+    b.count = 0
+    b.staged_len = 0
+    local sb = b.sb
+    b.sb = nil
+    if sb ~= nil then
+      sb:release()
+    end
+  end
+end
+
+local function _mb_new(raw_img, mesh, max_quads)
+  if raw_img ~= nil then
+    mesh:setTexture(raw_img)
+  end
+  local verts = {}
+  for i = 1, max_quads * 6 do
+    verts[i] = { 0, 0, 0, 0, 1, 1, 1, 1 }
+  end
+  return {
+    mesh = mesh,
+    verts = verts,
+    max_quads = max_quads,
+    staged_len = 0,
+    count = 0,
+    rebuilds = 0,
+    dirty = true,
+    released = false,
+  }
+end
+
+local function _mb_new_untextured(mesh, max_quads)
+  return _mb_new(nil, mesh, max_quads)
+end
+
+local function _mb_max_quads(m) return m.max_quads end
+local function _mb_count(m) return m.count end
+local function _mb_rebuilds(m) return m.rebuilds end
+local function _mb_dirty(m) return m.dirty == true end
+local function _mb_raw_mesh(m) return m.mesh end
+
+local function _mb_mark_dirty(m)
+  if not m.released then
+    m.dirty = true
+  end
+end
+
+local function _mb_reset_staged(m)
+  m.staged_len = 0
+  m.dirty = true
+end
+
+local function _mb_set_vert(v, x, y, u, vv, r, g, b, a)
+  v[1] = x
+  v[2] = y
+  v[3] = u
+  v[4] = vv
+  v[5] = r
+  v[6] = g
+  v[7] = b
+  v[8] = a
+end
+
+local function _mb_push_quad(m, x, y, w, h, u0, v0, u1, v1, r, g, b, a)
+  local qi = m.staged_len
+  local base = qi * 6
+  local vs = m.verts
+  local x2 = x + w
+  local y2 = y + h
+  _mb_set_vert(vs[base + 1], x, y, u0, v0, r, g, b, a)
+  _mb_set_vert(vs[base + 2], x2, y, u1, v0, r, g, b, a)
+  _mb_set_vert(vs[base + 3], x2, y2, u1, v1, r, g, b, a)
+  _mb_set_vert(vs[base + 4], x, y, u0, v0, r, g, b, a)
+  _mb_set_vert(vs[base + 5], x2, y2, u1, v1, r, g, b, a)
+  _mb_set_vert(vs[base + 6], x, y2, u0, v1, r, g, b, a)
+  m.staged_len = qi + 1
+end
+
+local function _mb_flush(m)
+  if not m.dirty then
+    return false
+  end
+  local n = m.staged_len
+  local vcount = n * 6
+  if vcount > 0 then
+    m.mesh:setVertices(m.verts, 1, vcount)
+    m.mesh:setDrawRange(1, vcount)
+  end
+  m.count = n
+  m.rebuilds = m.rebuilds + 1
+  m.dirty = false
+  return true
+end
+
+local function _mb_release(m)
+  if not m.released then
+    m.released = true
+    m.dirty = false
+    m.count = 0
+    m.staged_len = 0
+    local mesh = m.mesh
+    m.mesh = nil
+    if mesh ~= nil then
+      mesh:release()
+    end
+  end
+end
+"""
+
+raw_atlas_new : Image -> Float -> Float ->{} RawAtlas
+foreign raw_atlas_new from inline "_atlas_new"
+  arity 3
+
+raw_atlas_dims : RawAtlas ->{} (Float, Float)
+foreign raw_atlas_dims from inline "_atlas_dims"
+  arity 1
+  returns multi
+
+raw_atlas_count : RawAtlas ->{} Int
+foreign raw_atlas_count from inline "_atlas_count"
+  arity 1
+
+raw_atlas_has_quad : RawAtlas -> Int ->{} Bool
+foreign raw_atlas_has_quad from inline "_atlas_has_quad"
+  arity 2
+
+raw_atlas_quad : RawAtlas -> Int ->{} Quad
+foreign raw_atlas_quad from inline "_atlas_raw_quad"
+  arity 2
+
+raw_atlas_img : RawAtlas ->{} Image
+foreign raw_atlas_img from inline "_atlas_raw_img"
+  arity 1
+
+raw_atlas_put : RawAtlas -> Int -> Quad ->{} Unit
+foreign raw_atlas_put from inline "_atlas_put_quad"
+  arity 3
+
+raw_atlas_release : RawAtlas ->{} Unit
+foreign raw_atlas_release from inline "_atlas_release"
+  arity 1
+
+/// Dimensions `(sw, sh)` of the backing atlas texture.
+atlas_dimensions : QuadAtlas ->{} (Float, Float)
+let atlas_dimensions atlas =
+  match atlas with
+  | QuadAtlas a -> raw_atlas_dims a.raw
+
+/// Number of `Quad` entries currently defined in `atlas`.
+atlas_quad_count : QuadAtlas ->{} Int
+let atlas_quad_count atlas =
+  match atlas with
+  | QuadAtlas a -> raw_atlas_count a.raw
+
+/// Whether `atlas` has been explicitly released.
+atlas_is_released : QuadAtlas ->{} Bool
+let atlas_is_released atlas =
+  match atlas with
+  | QuadAtlas a -> Ref.get a.released
+
+/// Whether `quad_id` is defined in `atlas`.
+atlas_has_quad : QuadAtlas -> Int ->{} Bool
+let atlas_has_quad atlas quad_id =
+  match atlas with
+  | QuadAtlas a -> if Ref.get a.released then false else raw_atlas_has_quad a.raw quad_id
+
+/// Creates a `QuadAtlas` retaining an alias on `image` with reference dimensions `(sw, sh)`.
+new_atlas : (Shared Image)^{} -> Float -> Float ->{} Result BatchError QuadAtlas
+let new_atlas image sw sh =
+  match require_graphics () with
+  | Err e -> Err (BatchGraphicsError e)
+  | Ok () ->
+    let alias = retain image
+    Ok
+      (QuadAtlas {
+        shared_img = alias
+        raw = raw_atlas_new (shared_value alias) sw sh
+        released = Ref.make false
+      })
+
+/// Defines or replaces `quad_id` at sub-rectangle `rect` within `atlas`.
+define_quad : QuadAtlas -> Int -> QuadRect ->{} Result BatchError Unit
+let define_quad atlas quad_id rect =
+  match atlas with
+  | QuadAtlas a ->
+    if Ref.get a.released then
+      Err (BatchReleased "define_quad")
+    else
+      match require_graphics () with
+      | Err e -> Err (BatchGraphicsError e)
+      | Ok () ->
+        let (sw, sh) = raw_atlas_dims a.raw
+        let q = new_quad rect.x rect.y rect.w rect.h sw sh
+        raw_atlas_put a.raw quad_id q
+        Ok ()
+
+/// Populates a uniform `cols x rows` grid of quads (`0 .. cols * rows - 1`) of size `cell_w x cell_h`.
+define_grid : QuadAtlas -> Int -> Int -> Float -> Float ->{} Result BatchError Int
+let define_grid atlas cols rows cell_w cell_h =
+  match atlas with
+  | QuadAtlas a ->
+    if Ref.get a.released then
+      Err (BatchReleased "define_grid")
+    else if cols <= 0 || rows <= 0 then
+      Ok 0
+    else
+      match require_graphics () with
+      | Err e -> Err (BatchGraphicsError e)
+      | Ok () ->
+        let (sw, sh) = raw_atlas_dims a.raw
+        let total = cols * rows
+        loop : Int ->{} Unit
+        let rec loop idx =
+          if idx < total then
+            let col = idx % cols
+            let row = idx / cols
+            let x = Int.to_float col * cell_w
+            let y = Int.to_float row * cell_h
+            let q = new_quad x y cell_w cell_h sw sh
+            raw_atlas_put a.raw idx q
+            loop (idx + 1)
+        loop 0
+        Ok total
+
+/// Draws a single `SpriteSpec` from `atlas`.
+draw_atlas_quad : QuadAtlas -> SpriteSpec ->{} Result BatchError Unit
+let draw_atlas_quad atlas spec =
+  match atlas with
+  | QuadAtlas a ->
+    if Ref.get a.released then
+      Err (BatchReleased "draw_atlas_quad")
+    else if not (raw_atlas_has_quad a.raw spec.quad_id) then
+      Err (UnknownQuadId spec.quad_id)
+    else
+      draw_quad
+        (raw_atlas_img a.raw)
+        (raw_atlas_quad a.raw spec.quad_id)
+        spec.x
+        spec.y
+        spec.r
+        spec.sx
+        spec.sy
+      Ok ()
+
+/// Releases all owned `Quad` handles in `atlas` and drops its retained `Shared Image` alias.
+release_atlas : QuadAtlas ->{} Unit
+let release_atlas atlas =
+  match atlas with
+  | QuadAtlas a ->
+    if not (Ref.get a.released) then
+      Ref.set a.released true
+      raw_atlas_release a.raw
+      release_shared a.shared_img
+
+raw_sbb_new : SpriteBatch -> Int ->{} RawSpriteBatchBuf
+foreign raw_sbb_new from inline "_sbb_new"
+  arity 2
+
+raw_sbb_cap : RawSpriteBatchBuf ->{} Int
+foreign raw_sbb_cap from inline "_sbb_cap"
+  arity 1
+
+raw_sbb_count : RawSpriteBatchBuf ->{} Int
+foreign raw_sbb_count from inline "_sbb_count"
+  arity 1
+
+raw_sbb_rebuilds : RawSpriteBatchBuf ->{} Int
+foreign raw_sbb_rebuilds from inline "_sbb_rebuilds"
+  arity 1
+
+raw_sbb_dirty : RawSpriteBatchBuf ->{} Bool
+foreign raw_sbb_dirty from inline "_sbb_dirty"
+  arity 1
+
+raw_sbb_sb : RawSpriteBatchBuf ->{} SpriteBatch
+foreign raw_sbb_sb from inline "_sbb_raw_sb"
+  arity 1
+
+raw_sbb_mark_dirty : RawSpriteBatchBuf ->{} Unit
+foreign raw_sbb_mark_dirty from inline "_sbb_mark_dirty"
+  arity 1
+
+raw_sbb_clear_staged : RawSpriteBatchBuf ->{} Unit
+foreign raw_sbb_clear_staged from inline "_sbb_clear_staged"
+  arity 1
+
+raw_sbb_push_staged :
+  RawSpriteBatchBuf -> Quad -> Float -> Float -> Float -> Float -> Float ->{} Unit
+foreign raw_sbb_push_staged from inline "_sbb_push_staged"
+  arity 7
+
+raw_sbb_flush : RawSpriteBatchBuf ->{} Bool
+foreign raw_sbb_flush from inline "_sbb_flush"
+  arity 1
+
+raw_sbb_release : RawSpriteBatchBuf ->{} Unit
+foreign raw_sbb_release from inline "_sbb_release"
+  arity 1
+
+/// Maximum sprite capacity of `batch`.
+sprite_batch_capacity : SpriteBatchBuffer ->{} Int
+let sprite_batch_capacity batch =
+  match batch with
+  | SpriteBatchBuffer b -> raw_sbb_cap b.raw
+
+/// Number of sprites uploaded during the most recent flush of `batch`.
+sprite_batch_count : SpriteBatchBuffer ->{} Int
+let sprite_batch_count batch =
+  match batch with
+  | SpriteBatchBuffer b -> raw_sbb_count b.raw
+
+/// Total number of vertex rebuilds performed by `batch`.
+sprite_batch_rebuilds : SpriteBatchBuffer ->{} Int
+let sprite_batch_rebuilds batch =
+  match batch with
+  | SpriteBatchBuffer b -> raw_sbb_rebuilds b.raw
+
+/// Whether `batch` has pending staged changes requiring a rebuild before draw.
+sprite_batch_is_dirty : SpriteBatchBuffer ->{} Bool
+let sprite_batch_is_dirty batch =
+  match batch with
+  | SpriteBatchBuffer b -> raw_sbb_dirty b.raw
+
+/// Whether `batch` has been explicitly released.
+sprite_batch_is_released : SpriteBatchBuffer ->{} Bool
+let sprite_batch_is_released batch =
+  match batch with
+  | SpriteBatchBuffer b -> Ref.get b.released
+
+/// Explicitly marks `batch` dirty so the next flush/draw rebuilds its `SpriteBatch`.
+mark_sprite_batch_dirty : SpriteBatchBuffer ->{} Unit
+let mark_sprite_batch_dirty batch =
+  match batch with
+  | SpriteBatchBuffer b -> if not (Ref.get b.released) then raw_sbb_mark_dirty b.raw
+
+/// Allocates a persistent `SpriteBatchBuffer` over `atlas` with `capacity` (`> 0`) and
+/// LÖVE buffer `usage` (`"dynamic"`, `"static"`, or `"stream"`).
+new_sprite_batch_buffer : QuadAtlas^{} -> Int -> String ->{} Result BatchError SpriteBatchBuffer
+let new_sprite_batch_buffer atlas capacity usage =
+  match atlas with
+  | QuadAtlas a ->
+    if Ref.get a.released then
+      Err (BatchReleased "new_sprite_batch_buffer")
+    else if capacity <= 0 then
+      Err (InvalidBatchCapacity capacity)
+    else
+      match require_graphics () with
+      | Err e -> Err (BatchGraphicsError e)
+      | Ok () ->
+        let img_alias = retain a.shared_img
+        let sb = new_sprite_batch (shared_value img_alias) capacity usage
+        Ok
+          (SpriteBatchBuffer {
+            atlas = atlas
+            shared_img = img_alias
+            raw = raw_sbb_new sb capacity
+            released = Ref.make false
+          })
+
+/// Stages an ordered `List SpriteSpec` into `batch` and marks `batch` dirty without
+/// immediately uploading GPU vertices until `flush_sprite_batch_if_dirty` / `draw_sprite_batch_buffer`.
+stage_sprites : SpriteBatchBuffer -> List SpriteSpec ->{} Result BatchError Unit
+let stage_sprites batch sprites =
+  match batch with
+  | SpriteBatchBuffer b ->
+    if Ref.get b.released then
+      Err (BatchReleased "stage_sprites")
+    else
+      match b.atlas with
+      | QuadAtlas a ->
+        if Ref.get a.released then
+          Err (BatchReleased "stage_sprites:atlas")
+        else
+          let count = List.length sprites
+          let cap = raw_sbb_cap b.raw
+          if count > cap then
+            Err (BatchCapacityExceeded { requested = count; capacity = cap })
+          else
+            validate_and_push : List SpriteSpec ->{} Result BatchError Unit
+            let rec validate_and_push rem =
+              match rem with
+              | [] -> Ok ()
+              | [s, ...rest] ->
+                if not (raw_atlas_has_quad a.raw s.quad_id) then
+                  Err (UnknownQuadId s.quad_id)
+                else
+                  let q = raw_atlas_quad a.raw s.quad_id
+                  raw_sbb_push_staged b.raw q s.x s.y s.r s.sx s.sy
+                  validate_and_push rest
+            raw_sbb_clear_staged b.raw
+            validate_and_push sprites
+
+/// Synchronizes active (`flags != 0`) entities from `Soa2D` into `batch` ONLY when
+/// `batch` is dirty (`quad_id = id % quad_count`), then flushes the `SpriteBatch`.
+/// Returns `Ok true` if rebuilt, or `Ok false` when clean (zero `:clear()`/`:add()` calls).
+sync_soa2d_to_batch :
+  SpriteBatchBuffer -> Soa2D -> Int -> Float -> Float ->{} Result BatchError Bool
+let sync_soa2d_to_batch batch soa quad_modulo sx sy =
+  match batch with
+  | SpriteBatchBuffer b ->
+    if Ref.get b.released then
+      Err (BatchReleased "sync_soa2d_to_batch")
+    else if not (raw_sbb_dirty b.raw) then
+      Ok false
+    else
+      match b.atlas with
+      | QuadAtlas a ->
+        if Ref.get a.released then
+          Err (BatchReleased "sync_soa2d_to_batch:atlas")
+        else
+          let total = soa_length soa
+          let cap = raw_sbb_cap b.raw
+          if total > cap then
+            Err (BatchCapacityExceeded { requested = total; capacity = cap })
+          else
+            let qmod = if quad_modulo > 0 then quad_modulo else 1
+            let bad_quad = Ref.make (None : Option Int)
+            raw_sbb_clear_staged b.raw
+            let visit_res =
+              soa_for_each_active soa (fun _idx id x y _fl ->
+                let qid = (if id >= 0 then id else 0 - id) % qmod
+                if not (raw_atlas_has_quad a.raw qid) then
+                  Ref.set bad_quad (Some qid)
+                else
+                  let q = raw_atlas_quad a.raw qid
+                  raw_sbb_push_staged b.raw q x y 0.0 sx sy
+              )
+            match visit_res with
+            | Err buf_err -> Err (BatchBufferError buf_err)
+            | Ok () ->
+              match Ref.get bad_quad with
+              | Some missing_qid -> Err (UnknownQuadId missing_qid)
+              | None -> Ok (raw_sbb_flush b.raw)
+
+/// Rebuilds `batch`'s `SpriteBatch` from staged sprites if `dirty == true`; no-op (`Ok false`) when clean.
+flush_sprite_batch_if_dirty : SpriteBatchBuffer ->{} Result BatchError Bool
+let flush_sprite_batch_if_dirty batch =
+  match batch with
+  | SpriteBatchBuffer b ->
+    if Ref.get b.released then
+      Err (BatchReleased "flush_sprite_batch_if_dirty")
+    else
+      Ok (raw_sbb_flush b.raw)
+
+/// Flushes `batch` only if dirty, then draws the persistent `SpriteBatch` at `(ox, oy)` in one submission.
+draw_sprite_batch_buffer : SpriteBatchBuffer -> Float -> Float ->{} Result BatchError Bool
+let draw_sprite_batch_buffer batch ox oy =
+  match batch with
+  | SpriteBatchBuffer b ->
+    match flush_sprite_batch_if_dirty batch with
+    | Err e -> Err e
+    | Ok rebuilt ->
+      if raw_sbb_count b.raw > 0 then draw_sprite_batch (raw_sbb_sb b.raw) ox oy 0.0 1.0 1.0
+      Ok rebuilt
+
+/// Releases `batch`'s `SpriteBatch` and drops its retained `Shared Image` alias.
+release_sprite_batch_buffer : SpriteBatchBuffer ->{} Unit
+let release_sprite_batch_buffer batch =
+  match batch with
+  | SpriteBatchBuffer b ->
+    if not (Ref.get b.released) then
+      Ref.set b.released true
+      raw_sbb_release b.raw
+      release_shared b.shared_img
+
+raw_mb_new_textured : Image -> Mesh -> Int ->{} RawMeshBuf
+foreign raw_mb_new_textured from inline "_mb_new"
+  arity 3
+
+raw_mb_new_untextured : Mesh -> Int ->{} RawMeshBuf
+foreign raw_mb_new_untextured from inline "_mb_new_untextured"
+  arity 2
+
+raw_mb_max_quads : RawMeshBuf ->{} Int
+foreign raw_mb_max_quads from inline "_mb_max_quads"
+  arity 1
+
+raw_mb_count : RawMeshBuf ->{} Int
+foreign raw_mb_count from inline "_mb_count"
+  arity 1
+
+raw_mb_rebuilds : RawMeshBuf ->{} Int
+foreign raw_mb_rebuilds from inline "_mb_rebuilds"
+  arity 1
+
+raw_mb_dirty : RawMeshBuf ->{} Bool
+foreign raw_mb_dirty from inline "_mb_dirty"
+  arity 1
+
+raw_mb_mesh : RawMeshBuf ->{} Mesh
+foreign raw_mb_mesh from inline "_mb_raw_mesh"
+  arity 1
+
+raw_mb_mark_dirty : RawMeshBuf ->{} Unit
+foreign raw_mb_mark_dirty from inline "_mb_mark_dirty"
+  arity 1
+
+raw_mb_reset_staged : RawMeshBuf ->{} Unit
+foreign raw_mb_reset_staged from inline "_mb_reset_staged"
+  arity 1
+
+raw_mb_push_quad :
+  RawMeshBuf ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->
+  Float ->{}
+  Unit
+foreign raw_mb_push_quad from inline "_mb_push_quad"
+  arity 13
+
+raw_mb_flush : RawMeshBuf ->{} Bool
+foreign raw_mb_flush from inline "_mb_flush"
+  arity 1
+
+raw_mb_release : RawMeshBuf ->{} Unit
+foreign raw_mb_release from inline "_mb_release"
+  arity 1
+
+/// Maximum quad capacity (`6` vertices per quad) of `mesh_buf`.
+mesh_max_quads : MeshBuffer ->{} Int
+let mesh_max_quads mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> raw_mb_max_quads m.raw
+
+/// Number of quads uploaded during the most recent flush of `mesh_buf`.
+mesh_quad_count : MeshBuffer ->{} Int
+let mesh_quad_count mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> raw_mb_count m.raw
+
+/// Total number of `Mesh:setVertices` rebuilds performed by `mesh_buf`.
+mesh_rebuilds : MeshBuffer ->{} Int
+let mesh_rebuilds mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> raw_mb_rebuilds m.raw
+
+/// Whether `mesh_buf` has pending staged vertex changes.
+mesh_is_dirty : MeshBuffer ->{} Bool
+let mesh_is_dirty mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> raw_mb_dirty m.raw
+
+/// Whether `mesh_buf` has been explicitly released.
+mesh_is_released : MeshBuffer ->{} Bool
+let mesh_is_released mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> Ref.get m.released
+
+/// Explicitly marks `mesh_buf` dirty so the next flush/draw uploads vertices.
+mark_mesh_dirty : MeshBuffer ->{} Unit
+let mark_mesh_dirty mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m -> if not (Ref.get m.released) then raw_mb_mark_dirty m.raw
+
+/// Allocates a persistent `MeshBuffer` for up to `max_quads` textured or untextured quads,
+/// preallocating reusable Lua vertex subtables so dirty rebuilds allocate zero new vertex tables.
+new_mesh_buffer : (Option (Shared Image))^{} -> Int -> String ->{} Result BatchError MeshBuffer
+let new_mesh_buffer maybe_texture max_quads usage =
+  if max_quads <= 0 then
+    Err (InvalidBatchCapacity max_quads)
+  else
+    match require_graphics () with
+    | Err e -> Err (BatchGraphicsError e)
+    | Ok () ->
+      let mesh = new_mesh_quads (max_quads * 6) usage
+      match maybe_texture with
+      | None ->
+        Ok
+          (MeshBuffer {
+            shared_img = None
+            raw = raw_mb_new_untextured mesh max_quads
+            released = Ref.make false
+          })
+      | Some tex ->
+        let alias = retain tex
+        Ok
+          (MeshBuffer {
+            shared_img = Some alias
+            raw = raw_mb_new_textured (shared_value alias) mesh max_quads
+            released = Ref.make false
+          })
+
+/// Stages `quads` in submission order into `mesh_buf`'s preallocated vertex slots and marks it dirty.
+stage_mesh_quads : MeshBuffer -> List ColoredQuadSpec ->{} Result BatchError Unit
+let stage_mesh_quads mesh_buf quads =
+  match mesh_buf with
+  | MeshBuffer m ->
+    if Ref.get m.released then
+      Err (BatchReleased "stage_mesh_quads")
+    else
+      let count = List.length quads
+      let cap = raw_mb_max_quads m.raw
+      if count > cap then
+        Err (BatchCapacityExceeded { requested = count; capacity = cap })
+      else
+        push_all : List ColoredQuadSpec ->{} Unit
+        let rec push_all rem =
+          match rem with
+          | [] -> ()
+          | [q, ...rest] ->
+            raw_mb_push_quad m.raw q.x q.y q.w q.h q.u0 q.v0 q.u1 q.v1 q.r q.g q.b q.a
+            push_all rest
+        raw_mb_reset_staged m.raw
+        push_all quads
+        Ok ()
+
+/// Uploads staged vertices to `Mesh:setVertices` ONLY when `dirty == true`; returns `Ok false` when clean.
+flush_mesh_if_dirty : MeshBuffer ->{} Result BatchError Bool
+let flush_mesh_if_dirty mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m ->
+    if Ref.get m.released then
+      Err (BatchReleased "flush_mesh_if_dirty")
+    else
+      Ok (raw_mb_flush m.raw)
+
+/// Flushes `mesh_buf` only if dirty, then draws the persistent `Mesh` at `(ox, oy)` when `quad_count > 0`.
+draw_mesh_buffer : MeshBuffer -> Float -> Float ->{} Result BatchError Bool
+let draw_mesh_buffer mesh_buf ox oy =
+  match mesh_buf with
+  | MeshBuffer m ->
+    match flush_mesh_if_dirty mesh_buf with
+    | Err e -> Err e
+    | Ok rebuilt ->
+      if raw_mb_count m.raw > 0 then draw_mesh (raw_mb_mesh m.raw) ox oy 0.0 1.0 1.0
+      Ok rebuilt
+
+/// Releases `mesh_buf`'s `Mesh` and drops any retained `Shared Image` alias.
+release_mesh_buffer : MeshBuffer ->{} Unit
+let release_mesh_buffer mesh_buf =
+  match mesh_buf with
+  | MeshBuffer m ->
+    if not (Ref.get m.released) then
+      Ref.set m.released true
+      raw_mb_release m.raw
+      match m.shared_img with
+      | None -> ()
+      | Some alias -> release_shared alias
+
+/// Default order-preserving render pass: executes every draw and state-change item in
+/// exact submission order (preserving painter's-algorithm alpha overlap and blend/color state),
+/// returning the exact executed `tag` trace.
+execute_ordered_pass : List OrderedDrawItem ->{} Result BatchError (List Int)
+let execute_ordered_pass items =
+  step : List OrderedDrawItem -> List Int ->{} Result BatchError (List Int)
+  let rec step rem acc =
+    match rem with
+    | [] -> Ok (List.reverse acc)
+    | [item, ...rest] ->
+      match item with
+      | DrawAtlasQuad d ->
+        let spec = {
+          quad_id = d.quad_id
+          x = d.x
+          y = d.y
+          r = 0.0
+          sx = d.sx
+          sy = d.sy
+        }
+        match draw_atlas_quad d.atlas spec with
+        | Err err -> Err err
+        | Ok () -> step rest ([d.tag] ++ acc)
+      | SetPassColor c ->
+        set_color c.r c.g c.b c.a
+        step rest ([c.tag] ++ acc)
+      | SetPassBlend b ->
+        set_blend_mode b.mode
+        step rest ([b.tag] ++ acc)
+  step items []
+
+compare_reorderable : ReorderableSprite -> ReorderableSprite -> Bool
+let compare_reorderable a b =
+  if a.z_layer != b.z_layer then
+    a.z_layer < b.z_layer
+  else if a.atlas_key != b.atlas_key then
+    a.atlas_key < b.atlas_key
+  else if a.quad_id != b.quad_id then
+    a.quad_id < b.quad_id
+  else
+    true
+
+merge_sorted : List ReorderableSprite -> List ReorderableSprite -> List ReorderableSprite
+let rec merge_sorted left right =
+  match (left, right) with
+  | ([], ys) -> ys
+  | (xs, []) -> xs
+  | ([x, ...xt], [y, ...yt]) ->
+    if compare_reorderable x y then [x] ++ merge_sorted xt right else [y] ++ merge_sorted left yt
+
+stable_sort_reorderable : List ReorderableSprite -> List ReorderableSprite
+let rec stable_sort_reorderable xs =
+  let n = List.length xs
+  if n <= 1 then
+    xs
+  else
+    let mid = n / 2
+    let left = List.take mid xs
+    let right = List.drop mid xs
+    merge_sorted (stable_sort_reorderable left) (stable_sort_reorderable right)
+
+/// Explicit opt-in reorderable pass: stably sorts `sprites` by `(z_layer, atlas_key, quad_id)`
+/// to coalesce texture/quad switches within each layer while preserving submission order for ties,
+/// draws in that coalesced sequence, and returns the resulting `tag` trace.
+execute_opt_in_reordered_pass : List ReorderableSprite ->{} Result BatchError (List Int)
+let execute_opt_in_reordered_pass sprites =
+  let sorted = stable_sort_reorderable sprites
+  draw_all : List ReorderableSprite -> List Int ->{} Result BatchError (List Int)
+  let rec draw_all rem acc =
+    match rem with
+    | [] -> Ok (List.reverse acc)
+    | [s, ...rest] ->
+      let spec = {
+        quad_id = s.quad_id
+        x = s.x
+        y = s.y
+        r = 0.0
+        sx = s.sx
+        sy = s.sy
+      }
+      match draw_atlas_quad s.atlas spec with
+      | Err err -> Err err
+      | Ok () -> draw_all rest ([s.tag] ++ acc)
+  draw_all sorted []

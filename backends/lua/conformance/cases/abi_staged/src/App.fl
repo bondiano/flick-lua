@@ -1,0 +1,183 @@
+// Independent Lua conformance case: value ABI (flick.lua-ffi@0.1.0) and staged calls
+// under dynamic host inputs, covering both success and error/nil boundary paths.
+module App exposing (main, make_stage, run_abi)
+
+import HashMap
+
+type CounterBox
+
+foreign module inline """
+local box_mt = {}
+box_mt.__index = box_mt
+function box_mt:bump(delta)
+  self.v = self.v + delta
+  return self.v
+end
+function box_mt:bump_var(opt, ...)
+  local n = select("#", ...)
+  if opt ~= nil then self.v = self.v + opt end
+  for i = 1, n do
+    local x = select(i, ...)
+    if x ~= nil then self.v = self.v + x end
+  end
+  return self.v
+end
+local trace = {}
+local box_evals = 0
+local shared_box = setmetatable({ v = 10 }, box_mt)
+local listeners = {}
+"""
+
+log_evt : String -> Unit
+foreign pure log_evt from inline "function(s) trace[#trace + 1] = s end"
+  arity 1
+
+get_trace : Unit -> String
+foreign pure get_trace from inline "function() return table.concat(trace, ',') end"
+  arity 0
+
+next_box : Unit -> CounterBox
+foreign pure next_box from inline "function() box_evals = box_evals + 1; return shared_box end"
+  arity 0
+
+get_box_evals : Unit -> Int
+foreign pure get_box_evals from inline "function() return box_evals end"
+  arity 0
+
+box_bump : CounterBox -> Int -> Int
+foreign pure box_bump from global "bump"
+  arity 2
+  this
+
+box_bump_var : CounterBox -> Option Int -> List Int -> Int
+foreign pure box_bump_var from global "bump_var"
+  arity 3
+  this
+  optional 1
+  variadic
+
+box_same : CounterBox -> CounterBox -> Bool
+foreign pure box_same from inline "function(a, b) return rawequal(a, b) end"
+  arity 2
+
+rt_any : a -> a
+foreign pure rt_any from inline "function(x) return x end"
+  arity 1
+
+nil_err_lookup : Int -> Result String (String, Int)
+foreign pure nil_err_lookup from inline """
+function(k)
+  if k > 0 then return "hit:" .. tostring(k), k * 10 end
+  return nil, "missing:" .. tostring(k)
+end
+"""
+  arity 1
+  returns nil_err
+
+ok_err_lookup : Int -> Result String (Int, String)
+foreign pure ok_err_lookup from inline """
+function(k)
+  if k > 0 then return true, k + 1, "ok" end
+  return false, "denied:" .. tostring(k)
+end
+"""
+  arity 1
+  returns ok_err
+
+multi_holes : Int -> (Option Int, Option Bool, Option Int)
+foreign pure multi_holes from inline "function(k) return k, false, nil end"
+  arity 1
+  returns multi
+
+raw_extra : Int -> Int
+foreign pure raw_extra from inline "function(k) return k, 999, 888 end"
+  arity 1
+
+count_args : Int -> Int -> Int
+foreign pure count_args from inline "function(...) return select('#', ...) end"
+  arity 2
+
+add_listener : (Int -> Int) -> Unit
+foreign pure add_listener from inline "function(cb) listeners[#listeners + 1] = cb end"
+  arity 1
+
+remove_listener : (Int -> Int) -> Bool
+foreign pure remove_listener from inline """
+function(cb)
+  for i = #listeners, 1, -1 do
+    if rawequal(listeners[i], cb) then
+      table.remove(listeners, i)
+      return true
+    end
+  end
+  return false
+end
+"""
+  arity 1
+
+fire_listeners : Int -> Int
+foreign pure fire_listeners from inline """
+function(x)
+  local acc = 0
+  for i = 1, #listeners do acc = acc + listeners[i](x) end
+  return acc
+end
+"""
+  arity 1
+
+@export "make_stage"
+make_stage : Int -> Int -> Int
+let make_stage seed =
+  let _ = log_evt ("s1:" ++ show seed)
+  fun x ->
+    let _ = log_evt ("s2:" ++ show (seed + x))
+    seed + x
+
+@export "run_abi"
+run_abi : Int -> Int -> String
+let run_abi pos neg =
+  // 1. Nil-safe variants in HashMap and across FFI
+  let m =
+    HashMap.empty
+    |> HashMap.insert None "n0"
+    |> HashMap.insert (Some None) "n1"
+    |> HashMap.insert (Some (Some pos)) "n2"
+  let v_false = rt_any (Some false)
+  let v_unit = rt_any (Some ())
+  let nil_safe =
+    show (
+      HashMap.get None m,
+      HashMap.get (Some None) m,
+      HashMap.get (Some (Some pos)) m,
+      v_false == Some false,
+      v_unit == Some (),
+    )
+  // 2. Multi-return, nil_err (both ok & err!), ok_err (both ok & err!), single-value adjustment
+  let ne_ok = match nil_err_lookup pos with | Ok (s, n) -> s ++ "/" ++ show n | Err e -> "E:" ++ e
+  let ne_err = match nil_err_lookup neg with | Ok (s, n) -> s ++ "/" ++ show n | Err e -> "E:" ++ e
+  let oe_ok = match ok_err_lookup pos with | Ok (n, s) -> show n ++ "/" ++ s | Err e -> "E:" ++ e
+  let oe_err = match ok_err_lookup neg with | Ok (n, s) -> show n ++ "/" ++ s | Err e -> "E:" ++ e
+  let holes = multi_holes pos
+  let adj = count_args (raw_extra pos) (raw_extra pos)
+  // 3. `this` single receiver eval, variadic + optional nil hole, opaque handle identity
+  let b1 = box_bump (next_box ()) pos
+  let evals = get_box_evals ()
+  let bh = next_box ()
+  let b2 = box_bump_var (rt_any bh) None [2, 3]
+  let same = box_same bh (rt_any bh)
+  // 4. Staged callback: stage 1 once, stage 2 per fire, weak-cache rawequal removal
+  let cb = make_stage (pos * 10)
+  let _ = add_listener cb
+  let f1 = fire_listeners 1
+  let f2 = fire_listeners 2
+  let rm = remove_listener cb
+  let f3 = fire_listeners 3
+  "nil_safe=" ++ nil_safe
+    ++ "\nreturns=" ++ ne_ok ++ "|" ++ ne_err ++ "|" ++ oe_ok ++ "|" ++ oe_err
+    ++ "|holes=" ++ show holes ++ "|adj=" ++ show adj
+    ++ "\nthis=" ++ show b1 ++ ":" ++ show evals ++ ":" ++ show b2 ++ ":" ++ show same
+    ++ "\nstaged=" ++ show f1 ++ ":" ++ show f2 ++ ":" ++ show rm ++ ":" ++ show f3
+    ++ "|trace=" ++ get_trace ()
+
+main : Unit
+let main = ()

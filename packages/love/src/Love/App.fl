@@ -1,0 +1,275 @@
+/// LÖVE 11.5 application lifecycle, `love.run` contract, callback wiring,
+/// root/scene resource scopes, `love.quit` veto handling, and source-mapped
+/// error reporting.
+///
+/// Main-thread & frame contract:
+/// - `love.load`, `love.update`, `love.draw`, `love.keypressed`, `love.resize`,
+///   and `love.quit` run strictly on LÖVE's main thread inside `love.run`.
+/// - `love.draw` runs synchronously with zero implicit coroutine suspension or
+///   scheduler-driven reordering of draw operations.
+/// - Returning `true` from `on_quit` vetoes exit and keeps both the root scope
+///   and the active scene scope (and all owned resources) alive.
+/// - Returning `false` from `on_quit` accepts exit, closing the active scene
+///   scope and then the root scope in strict LIFO order so every owned resource
+///   is released exactly once.
+/// - `restart_scene` closes the active scene scope (releasing scene-owned
+///   resources and listeners) and opens a fresh scene scope without disturbing
+///   root resources or still-retained shared aliases.
+@when "lua && love"
+module Love.App exposing (
+  AppContext,
+  Callbacks,
+  root_pool,
+  scene_pool,
+  restart_scene,
+  listener_count,
+  register_listener,
+  dispatch_event,
+  install,
+  set_jit_enabled,
+  is_jit_enabled,
+)
+
+import List
+import Love.Resource as Resource exposing (Pool)
+import Love.SourceMap as SourceMap
+import Ref
+
+/// Runtime lifecycle context passed into LÖVE callbacks.
+opaque type AppContext =
+  | AppContext {
+    root : Pool
+    scene : Ref Pool
+    listeners : Ref (List (Int, String ->{} Unit))
+    next_listener_id : Ref Int
+  }
+
+/// Complete LÖVE 11.5 callback table registered by `install`.
+type alias Callbacks = {
+  on_load : AppContext -> List String ->{} Unit
+  on_update : AppContext -> Float ->{} Unit
+  on_draw : AppContext ->{} Unit
+  on_keypressed : AppContext -> String -> String -> Bool ->{} Unit
+  on_resize : AppContext -> Int -> Int ->{} Unit
+  on_quit : AppContext ->{} Bool
+}
+
+foreign module inline """
+local function _love_install_callbacks(
+  on_load,
+  on_update,
+  on_draw,
+  on_keypressed,
+  on_resize,
+  on_quit,
+  format_err
+)
+  love.load = function(args)
+    on_load(args or {})
+  end
+  love.update = function(dt)
+    on_update(dt)
+  end
+  love.draw = function()
+    on_draw()
+  end
+  love.keypressed = function(key, scancode, isrepeat)
+    on_keypressed(key or "", scancode or "", isrepeat == true)
+  end
+  love.resize = function(w, h)
+    on_resize(w or 0, h or 0)
+  end
+  love.quit = function()
+    return on_quit() == true
+  end
+  love.errorhandler = function(msg)
+    local mapped = format_err(tostring(msg))
+    io.stderr:write("FLICK_LOVE_ERROR: " .. mapped .. string.char(10))
+    io.stderr:flush()
+    return function()
+      return 1
+    end
+  end
+  -- Preserve standard LÖVE 11.5 `love.run` frame contract while guaranteeing
+  -- synchronous `love.draw` invocation even in headless mode when `love.draw`
+  -- is defined, and honoring `love.quit()` boolean veto strictly.
+  love.run = function()
+    if love.load then
+      love.load(love.arg.parseGameArguments(arg), arg)
+    end
+    if love.timer then
+      love.timer.step()
+    end
+    local dt = 0
+    return function()
+      if love.event then
+        love.event.pump()
+        for name, a, b, c, d, e, f in love.event.poll() do
+          if name == "quit" then
+            if not love.quit or not love.quit() then
+              return a or 0
+            end
+          end
+          if love.handlers and love.handlers[name] then
+            love.handlers[name](a, b, c, d, e, f)
+          end
+        end
+      end
+      if love.timer then
+        dt = love.timer.step()
+      end
+      if love.update then
+        love.update(dt)
+      end
+      if love.graphics and love.graphics.isActive() then
+        love.graphics.origin()
+        love.graphics.clear(love.graphics.getBackgroundColor())
+        if love.draw then
+          love.draw()
+        end
+        love.graphics.present()
+      elseif love.draw then
+        -- Headless mode (`t.window = false`): invoke synchronous `love.draw`
+        -- directly so draw ordering/state expectations and draw-phase source
+        -- mapped error checks execute without requiring an OS window.
+        love.draw()
+      end
+      if love.timer then
+        love.timer.sleep(0.001)
+      end
+    end
+  end
+end
+
+local function _love_set_jit(enabled)
+  if jit ~= nil then
+    if enabled then
+      jit.on()
+    else
+      jit.off()
+    end
+  end
+end
+
+local function _love_is_jit()
+  if jit ~= nil and jit.status ~= nil then
+    return jit.status() == true
+  end
+  return false
+end
+"""
+
+raw_install :
+  (List String ->{} Unit) ->
+  (Float ->{} Unit) ->
+  (Unit ->{} Unit) ->
+  (String -> String -> Bool ->{} Unit) ->
+  (Int -> Int ->{} Unit) ->
+  (Unit ->{} Bool) ->
+  (String ->{} String) ->{}
+  Unit
+foreign raw_install from inline "_love_install_callbacks"
+  arity 7
+
+/// Enables or disables LuaJIT's JIT compiler at runtime (used to verify JIT-off parity).
+set_jit_enabled : Bool ->{} Unit
+foreign set_jit_enabled from inline "_love_set_jit"
+  arity 1
+
+/// Reports whether LuaJIT's JIT compiler is currently active.
+is_jit_enabled : Unit ->{} Bool
+foreign is_jit_enabled from inline "_love_is_jit"
+  arity 0
+
+/// Returns the root resource pool (lives until an accepted `love.quit`).
+root_pool : AppContext -> Pool
+let root_pool ctx =
+  match ctx with
+  | AppContext r -> r.root
+
+/// Returns the currently active scene resource pool (torn down on `restart_scene` or quit).
+scene_pool : AppContext ->{} Pool
+let scene_pool ctx =
+  match ctx with
+  | AppContext r -> Ref.get r.scene
+
+/// Closes the active scene pool in LIFO order (releasing scene resources and
+/// scene-scoped listeners) and creates a fresh scene pool.
+restart_scene : AppContext ->{} Pool
+let restart_scene ctx =
+  match ctx with
+  | AppContext r ->
+    let old = Ref.get r.scene
+    Resource.close_pool old
+    let fresh = Resource.new_pool ()
+    Ref.set r.scene fresh
+    fresh
+
+/// Current number of active event listeners registered on `ctx`.
+listener_count : AppContext ->{} Int
+let listener_count ctx =
+  match ctx with
+  | AppContext r -> List.length (Ref.get r.listeners)
+
+remove_listener_by_id : Int -> List (Int, String ->{} Unit) -> List (Int, String ->{} Unit)
+let rec remove_listener_by_id id xs =
+  match xs with
+  | [] -> []
+  | [pair, ...rest] ->
+    let (entry_id, _) = pair
+    let tail = remove_listener_by_id id rest
+    if entry_id == id then tail else [pair] ++ tail
+
+/// Registers a scene-scoped listener on `ctx` that is automatically removed
+/// when `pool` closes (keeping listener counts bounded across restarts).
+register_listener : AppContext -> Pool -> (String ->{} Unit) ->{} Unit
+let register_listener ctx pool handler =
+  match ctx with
+  | AppContext r ->
+    let id = Ref.get r.next_listener_id
+    Ref.set r.next_listener_id (id + 1)
+    Ref.update r.listeners (fun xs -> [(id, handler)] ++ xs)
+    Resource.register pool (fun () -> Ref.update r.listeners (remove_listener_by_id id))
+
+/// Dispatches an application event to all currently registered listeners.
+dispatch_event : AppContext -> String ->{} Unit
+let dispatch_event ctx event =
+  match ctx with
+  | AppContext r ->
+    let current = Ref.get r.listeners
+    List.each_effect
+      (fun pair ->
+        let (_, (handler : String ->{} Unit)) = pair
+        handler event
+      )
+      current
+
+/// Installs LÖVE 11.5 callbacks (`love.load`, `love.update`, `love.draw`,
+/// `love.keypressed`, `love.resize`, `love.quit`, `love.errorhandler`, and
+/// `love.run`) with managed root/scene scopes and `love.quit` veto semantics.
+install : Callbacks ->{} Unit
+let install cbs =
+  let ctx =
+    AppContext {
+      root = Resource.new_pool ()
+      scene = Ref.make (Resource.new_pool ())
+      listeners = Ref.make []
+      next_listener_id = Ref.make 1
+    }
+  let handle_quit () =
+    let veto = cbs.on_quit ctx
+    if veto then
+      true
+    else
+      // Accepted quit: close active scene pool first, then root pool (LIFO, once).
+      Resource.close_pool (scene_pool ctx)
+      Resource.close_pool (root_pool ctx)
+      false
+  raw_install
+    (fun args -> cbs.on_load ctx args)
+    (fun dt -> cbs.on_update ctx dt)
+    (fun () -> cbs.on_draw ctx)
+    (fun key scancode is_repeat -> cbs.on_keypressed ctx key scancode is_repeat)
+    (fun w h -> cbs.on_resize ctx w h)
+    handle_quit
+    (fun msg -> SourceMap.format_error msg)

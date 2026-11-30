@@ -1,0 +1,85 @@
+module App exposing (main)
+
+import String
+
+type ByteData
+
+foreign module inline """
+local evals = 0
+local function tracked_data()
+  evals = evals + 1
+  return love.data.newByteData("flick-832")
+end
+"""
+
+say : String -> Unit
+foreign pure say from global "print"
+  arity 1
+
+read_file : String -> Result String (String, Int)
+foreign pure read_file from global "love.filesystem.read"
+  arity 1
+  returns nil_err
+
+new_byte_data : String -> ByteData
+foreign pure new_byte_data from global "love.data.newByteData"
+  arity 1
+
+tracked_data : Unit -> ByteData
+foreign pure tracked_data from inline "tracked_data"
+  arity 0
+
+get_evals : Unit -> Int
+foreign pure get_evals from inline "function() return evals end"
+  arity 0
+
+data_size : ByteData -> Int
+foreign pure data_size from global "getSize"
+  arity 1
+  this
+
+data_string : ByteData -> String
+foreign pure data_string from global "getString"
+  arity 1
+  this
+
+is_userdata_with_mt : ByteData -> Bool
+foreign pure is_userdata_with_mt from inline "function(u) return type(u) == 'userdata' and getmetatable(u) ~= nil end"
+  arity 1
+
+same_userdata : ByteData -> ByteData -> Bool
+foreign pure same_userdata from inline "function(a, b) return rawequal(a, b) end"
+  arity 2
+
+rt_data : a -> a
+foreign pure rt_data from inline "function(x) return x end"
+  arity 1
+
+main : Unit
+let main =
+  let ok_line =
+    match read_file "chunks.txt" with
+    | Ok (contents, size) ->
+      let has_ffi = String.contains "_flick/lua-kernel/ffi.lua" contents
+      "ok:" ++ show (size > 0) ++ ":" ++ show has_ffi
+    | Err e -> "unexpected_err:" ++ e
+  let err_line =
+    match read_file "__nonexistent_flick_832__.txt" with
+    | Ok _ -> "unexpected_ok"
+    | Err e -> "err:" ++ show (String.length e > 0)
+  let sz = data_size (tracked_data ())
+  let evals = get_evals ()
+  let bd = new_byte_data "flick-832"
+  let bd_rt = rt_data bd
+  let _ = say ("love_read:" ++ ok_line ++ "|" ++ err_line)
+  say
+    ("love_userdata:"
+      ++ show sz
+      ++ ":"
+      ++ show evals
+      ++ ":"
+      ++ data_string bd_rt
+      ++ ":"
+      ++ show (is_userdata_with_mt bd_rt)
+      ++ ":"
+      ++ show (same_userdata bd bd_rt))

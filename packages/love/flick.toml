@@ -1,0 +1,18 @@
+schema-version = 1
+
+[package]
+name = "love"
+version = "0.1.0"
+flick = ">=0.2, <0.3"
+when = "lua && love"
+
+[package.abi]
+"flick.lua-ffi" = "^0.1.0"
+
+[project]
+kind = "lib"
+
+[host]
+name = "love"
+backend = "flick/lua"
+tags = ["love115"]

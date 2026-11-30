@@ -1,0 +1,469 @@
+/// Explicit LÖVE 11.5 resource cache over `Love.Resource.Shared` with safe
+/// alias-preserving invalidation and opt-in hot-callback construction guards (`#841`).
+///
+/// Ownership and invalidation contract:
+/// - `ResourceCache a` holds one `Shared a` reference per cached key.
+/// - `get_or_load` / `acquire_in_pool` returns a freshly `retain`ed `Shared a`
+///   alias to the caller (or registers its release in a scene `Pool`).
+/// - `invalidate_key`, `clear_cache`, and `close_cache` release ONLY the cache's
+///   own reference (`release_shared`). Any live scene `Pool` or caller alias keeps
+///   the underlying LÖVE handle alive until that last alias releases it — never
+///   force-releasing an in-use GPU/audio resource.
+///
+/// Hot-callback guard contract:
+/// - `FrameGuard` never auto-hoists user code. Callers opt into `WarnInHotCallbacks`
+///   or `ForbidInHotCallbacks` to diagnose or reject uncached resource construction
+///   (`newImage`, `newQuad`, `newCanvas`, `newFont`, `newSpriteBatch`, `newMesh`,
+///   `newSource`, `newShader`, `newVideo`) during `love.update` or `love.draw`.
+/// - Cache hits inside `InUpdate`/`InDraw` reuse the cached `Shared a` without
+///   invoking the constructor or triggering a guard violation.
+@when "lua && love"
+module Love.Cache exposing (
+  FramePhase(..),
+  GuardPolicy(..),
+  CacheStats,
+  LoadRequest,
+  GuardViolation,
+  CacheError(..),
+  FrameGuard,
+  ResourceCache,
+  phase_name,
+  is_hot_frame_phase,
+  is_known_heavy_constructor,
+  new_frame_guard,
+  frame_phase,
+  set_frame_phase,
+  guard_construct,
+  guard_warnings,
+  guard_violation_count,
+  clear_guard_warnings,
+  new_cache,
+  cache_is_closed,
+  cache_contains,
+  cache_stats,
+  acquire_cached,
+  get_or_load,
+  acquire_in_pool,
+  invalidate_key,
+  clear_cache,
+  close_cache,
+)
+
+import Love.Resource exposing (
+  Pool,
+  Shared,
+  register,
+  release_shared,
+  retain,
+  share,
+  shared_is_released,
+)
+import Ref
+
+/// Execution phase tracked by an opt-in `FrameGuard`.
+type FramePhase = OutsideFrame | InLoad | InUpdate | InDraw
+
+/// Diagnostic policy when a resource constructor executes inside `InUpdate` or `InDraw`.
+type GuardPolicy = AllowAll | WarnInHotCallbacks | ForbidInHotCallbacks
+
+/// Cache hit/miss/invalidation counters.
+type alias CacheStats = {
+  entries : Int
+  hits : Int
+  misses : Int
+  invalidations : Int
+}
+
+/// Resource lookup descriptor naming `key`, LÖVE `constructor` tag, and optional `FrameGuard`.
+type alias LoadRequest = {
+  key : String
+  constructor : String
+  guard : Option FrameGuard
+}
+
+/// Hot-callback resource construction violation details.
+type alias GuardViolation = {
+  phase : String
+  constructor : String
+  key : String
+}
+
+/// Explicit cache lifecycle, frame-guard, or loader error.
+type CacheError e = CacheClosed String | FrameConstructForbidden GuardViolation | LoaderFailed e
+
+/// Opt-in tracker for diagnosing per-frame LÖVE resource construction churn.
+opaque type FrameGuard =
+  | FrameGuard {
+    policy : GuardPolicy
+    phase : Ref FramePhase
+    warnings : Ref (List String)
+    warning_count : Ref Int
+    violations : Ref Int
+  }
+
+type Tree v =
+  | Empty
+  | Branch {
+    key : String
+    val : v
+    left : Tree v
+    right : Tree v
+  }
+
+/// String-keyed resource cache storing `Shared` handles without exposing ADTs across FFI.
+opaque type ResourceCache a =
+  | ResourceCache {
+    tree : Ref (Tree ((Shared a)^{}))
+    count : Ref Int
+    hits : Ref Int
+    misses : Ref Int
+    invalidations : Ref Int
+    closed : Ref Bool
+  }
+
+tree_find : String -> Tree v -> Option v
+let rec tree_find k node =
+  match node with
+  | Empty -> None
+  | Branch b ->
+    if k == b.key then Some b.val else if k < b.key then tree_find k b.left else tree_find k b.right
+
+tree_insert : String -> v -> Tree v -> (Tree v, Bool)
+let rec tree_insert k v node =
+  match node with
+  | Empty -> (Branch { key = k; val = v; left = Empty; right = Empty }, true)
+  | Branch b ->
+    if k == b.key then
+      (Branch { b with val = v }, false)
+    else if k < b.key then
+      let (nl, added) = tree_insert k v b.left
+      (Branch { b with left = nl }, added)
+    else
+      let (nr, added) = tree_insert k v b.right
+      (Branch { b with right = nr }, added)
+
+tree_take_min : Tree v -> Option (String, v, Tree v)
+let rec tree_take_min node =
+  match node with
+  | Empty -> None
+  | Branch b ->
+    match b.left with
+    | Empty -> Some (b.key, b.val, b.right)
+    | _ ->
+      match tree_take_min b.left with
+      | None -> None
+      | Some (mk, mv, nl) -> Some (mk, mv, Branch { b with left = nl })
+
+tree_remove : String -> Tree v -> (Tree v, Option v)
+let rec tree_remove k node =
+  match node with
+  | Empty -> (Empty, None)
+  | Branch b ->
+    if k < b.key then
+      let (nl, found) = tree_remove k b.left
+      (Branch { b with left = nl }, found)
+    else if k > b.key then
+      let (nr, found) = tree_remove k b.right
+      (Branch { b with right = nr }, found)
+    else
+      match b.right with
+      | Empty -> (b.left, Some b.val)
+      | _ ->
+        match tree_take_min b.right with
+        | None -> (b.left, Some b.val)
+        | Some (mk, mv, nr) -> (
+          Branch { key = mk; val = mv; left = b.left; right = nr },
+          Some b.val,
+        )
+
+tree_release_all : Tree ((Shared a)^c) ->{} Int
+let rec tree_release_all node =
+  match node with
+  | Empty -> 0
+  | Branch b ->
+    let lc = tree_release_all b.left
+    release_shared b.val
+    let rc = tree_release_all b.right
+    lc + 1 + rc
+
+/// Human-readable label for a `FramePhase`.
+phase_name : FramePhase -> String
+let phase_name phase =
+  match phase with
+  | OutsideFrame -> "outside-frame"
+  | InLoad -> "love.load"
+  | InUpdate -> "love.update"
+  | InDraw -> "love.draw"
+
+/// True when `phase` is a per-frame callback (`love.update` or `love.draw`).
+is_hot_frame_phase : FramePhase -> Bool
+let is_hot_frame_phase phase =
+  match phase with
+  | InUpdate -> true
+  | InDraw -> true
+  | OutsideFrame -> false
+  | InLoad -> false
+
+/// True when `name` names a known heavy LÖVE 11.5 resource constructor.
+is_known_heavy_constructor : String -> Bool
+let is_known_heavy_constructor name =
+  name == "newImage"
+    || name == "love.graphics.newImage"
+    || name == "newQuad"
+    || name == "love.graphics.newQuad"
+    || name == "newCanvas"
+    || name == "love.graphics.newCanvas"
+    || name == "newFont"
+    || name == "love.graphics.newFont"
+    || name == "newSpriteBatch"
+    || name == "love.graphics.newSpriteBatch"
+    || name == "newMesh"
+    || name == "love.graphics.newMesh"
+    || name == "newSource"
+    || name == "love.audio.newSource"
+    || name == "newShader"
+    || name == "love.graphics.newShader"
+    || name == "newVideo"
+    || name == "love.graphics.newVideo"
+
+/// Creates an opt-in `FrameGuard` starting in `OutsideFrame`.
+new_frame_guard : GuardPolicy ->{} FrameGuard
+let new_frame_guard policy =
+  FrameGuard {
+    policy = policy
+    phase = Ref.make OutsideFrame
+    warnings = Ref.make []
+    warning_count = Ref.make 0
+    violations = Ref.make 0
+  }
+
+/// Current `FramePhase` recorded on `guard`.
+frame_phase : FrameGuard ->{} FramePhase
+let frame_phase guard =
+  match guard with
+  | FrameGuard g -> Ref.get g.phase
+
+/// Updates the active `FramePhase` on `guard` (typically at callback entry/exit).
+set_frame_phase : FrameGuard -> FramePhase ->{} Unit
+let set_frame_phase guard next_phase =
+  match guard with
+  | FrameGuard g -> Ref.set g.phase next_phase
+
+/// Checks an explicit resource constructor call against `guard` without auto-hoisting.
+/// Records bounded warnings under `WarnInHotCallbacks` and returns
+/// `Err { phase; constructor; key }` under `ForbidInHotCallbacks` when called in
+/// `InUpdate` or `InDraw` for a known heavy LÖVE constructor.
+guard_construct : FrameGuard -> String -> String ->{} Result GuardViolation Unit
+let guard_construct guard constructor key =
+  match guard with
+  | FrameGuard g ->
+    let current = Ref.get g.phase
+    if not (is_hot_frame_phase current && is_known_heavy_constructor constructor) then
+      Ok ()
+    else
+      match g.policy with
+      | AllowAll -> Ok ()
+      | WarnInHotCallbacks ->
+        Ref.update g.violations (fun n -> n + 1)
+        let stored = Ref.get g.warning_count
+        if stored < 64 then
+          let p = phase_name current
+          let msg =
+            "["
+              ++ p
+              ++ "] heavy constructor `"
+              ++ constructor
+              ++ "` invoked for `"
+              ++ key
+              ++ "`; preload in love.load or reuse ResourceCache"
+          Ref.set g.warning_count (stored + 1)
+          Ref.update g.warnings (fun xs -> xs ++ [msg])
+        Ok ()
+      | ForbidInHotCallbacks ->
+        Ref.update g.violations (fun n -> n + 1)
+        Err {
+          phase = phase_name current
+          constructor = constructor
+          key = key
+        }
+
+/// Recorded hot-callback construction warning messages (bounded at 64 entries).
+guard_warnings : FrameGuard ->{} List String
+let guard_warnings guard =
+  match guard with
+  | FrameGuard g -> Ref.get g.warnings
+
+/// Total number of hot-callback heavy constructor violations observed by `guard`.
+guard_violation_count : FrameGuard ->{} Int
+let guard_violation_count guard =
+  match guard with
+  | FrameGuard g -> Ref.get g.violations
+
+/// Clears recorded warnings and resets the violation counter on `guard`.
+clear_guard_warnings : FrameGuard ->{} Unit
+let clear_guard_warnings guard =
+  match guard with
+  | FrameGuard g ->
+    Ref.set g.warnings []
+    Ref.set g.warning_count 0
+    Ref.set g.violations 0
+
+/// Creates an empty `ResourceCache`.
+new_cache : Unit ->{} ResourceCache a
+let new_cache () =
+  ResourceCache {
+    tree = Ref.make Empty
+    count = Ref.make 0
+    hits = Ref.make 0
+    misses = Ref.make 0
+    invalidations = Ref.make 0
+    closed = Ref.make false
+  }
+
+/// Whether `close_cache` has been called on `cache`.
+cache_is_closed : (ResourceCache a)^{} ->{} Bool
+let cache_is_closed cache =
+  match cache with
+  | ResourceCache c -> Ref.get c.closed
+
+/// Whether `key` is currently present in `cache` (without modifying hit/miss counters).
+cache_contains : (ResourceCache a)^{} -> String ->{} Bool
+let cache_contains cache key =
+  match cache with
+  | ResourceCache c ->
+    if Ref.get c.closed then
+      false
+    else
+      match tree_find key (Ref.get c.tree) with
+      | Some _ -> true
+      | None -> false
+
+/// Snapshot of `entries`, `hits`, `misses`, and `invalidations` for `cache`.
+cache_stats : (ResourceCache a)^{} ->{} CacheStats
+let cache_stats cache =
+  match cache with
+  | ResourceCache c -> {
+    entries = Ref.get c.count
+    hits = Ref.get c.hits
+    misses = Ref.get c.misses
+    invalidations = Ref.get c.invalidations
+  }
+
+/// Looks up `key` in `cache`, returning `Some alias` (with incremented refcount)
+/// on a live hit and `None` on a miss.
+acquire_cached : (ResourceCache a)^{} -> String ->{} Option (Shared a)
+let acquire_cached cache key =
+  match cache with
+  | ResourceCache c ->
+    if Ref.get c.closed then
+      None
+    else
+      match tree_find key (Ref.get c.tree) with
+      | None ->
+        Ref.update c.misses (fun n -> n + 1)
+        None
+      | Some existing ->
+        if not (shared_is_released existing) then
+          Ref.update c.hits (fun n -> n + 1)
+          Some (retain existing)
+        else
+          let (nt, _) = tree_remove key (Ref.get c.tree)
+          Ref.set c.tree nt
+          Ref.update c.count (fun n -> n - 1)
+          Ref.update c.misses (fun n -> n + 1)
+          None
+
+/// Resolves `req.key` from `cache` on hit (retaining a caller alias), or checks
+/// `req.guard` and runs `loader` on miss, storing one `Shared` reference in
+/// `cache` and returning a second retained `Shared` reference to the caller.
+get_or_load :
+  (ResourceCache a)^{} ->
+  LoadRequest ->
+  (Unit ->{} Result (e^{}) (a^{})) ->
+  (a ->{} Unit)^{} ->{}
+  Result (CacheError e) (Shared a)
+let get_or_load cache req loader releaser =
+  if cache_is_closed cache then
+    Err (CacheClosed "get_or_load")
+  else
+    match acquire_cached cache req.key with
+    | Some alias -> Ok alias
+    | None ->
+      let guard_check =
+        match req.guard with
+        | None -> Ok ()
+        | Some guard -> guard_construct guard req.constructor req.key
+      match guard_check with
+      | Err violation -> Err (FrameConstructForbidden violation)
+      | Ok () ->
+        match loader () with
+        | Err load_err -> Err (LoaderFailed load_err)
+        | Ok handle ->
+          let entry = share handle releaser
+          match cache with
+          | ResourceCache c ->
+            let (nt, added) = tree_insert req.key entry (Ref.get c.tree)
+            Ref.set c.tree nt
+            if added then Ref.update c.count (fun n -> n + 1)
+            Ok (retain entry)
+
+/// Acquires `req.key` from `cache` (loading on miss) and binds the caller's `Shared`
+/// alias to `pool` so closing `pool` releases only that scene's alias.
+acquire_in_pool :
+  Pool ->
+  (ResourceCache a)^{} ->
+  LoadRequest ->
+  (Unit ->{} Result (e^{}) (a^{})) ->
+  (a ->{} Unit)^{} ->{}
+  Result (CacheError e) (Shared a)
+let acquire_in_pool pool cache req loader releaser =
+  match get_or_load cache req loader releaser with
+  | Err err -> Err err
+  | Ok alias ->
+    register pool (fun () -> release_shared alias)
+    Ok alias
+
+/// Evicts `key` from `cache` and drops ONLY the cache's own `Shared a` reference.
+/// Any live scene or caller holding an alias keeps the underlying LÖVE resource
+/// valid until its last alias calls `release_shared`. Returns `true` if `key` was cached.
+invalidate_key : (ResourceCache a)^{} -> String ->{} Bool
+let invalidate_key cache key =
+  match cache with
+  | ResourceCache c ->
+    if Ref.get c.closed then
+      false
+    else
+      let (nt, removed) = tree_remove key (Ref.get c.tree)
+      match removed with
+      | None -> false
+      | Some existing ->
+        Ref.set c.tree nt
+        Ref.update c.count (fun n -> n - 1)
+        Ref.update c.invalidations (fun n -> n + 1)
+        release_shared existing
+        true
+
+/// Evicts all entries from `cache`, dropping only the cache's own `Shared a` references.
+clear_cache : (ResourceCache a)^{} ->{} Unit
+let clear_cache cache =
+  match cache with
+  | ResourceCache c ->
+    if not (Ref.get c.closed) then
+      let old = Ref.get c.tree
+      Ref.set c.tree Empty
+      Ref.set c.count 0
+      let n = tree_release_all old
+      Ref.update c.invalidations (fun k -> k + n)
+
+/// Closes `cache` idempotently and drops all of the cache's own `Shared a` references.
+close_cache : (ResourceCache a)^{} ->{} Unit
+let close_cache cache =
+  match cache with
+  | ResourceCache c ->
+    if not (Ref.get c.closed) then
+      Ref.set c.closed true
+      let old = Ref.get c.tree
+      Ref.set c.tree Empty
+      Ref.set c.count 0
+      let n = tree_release_all old
+      Ref.update c.invalidations (fun k -> k + n)

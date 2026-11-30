@@ -1,0 +1,51 @@
+// Benchmark W3: WoW-style event/spawn burst + reload churn + separated UI submission (#840).
+// Compares Flick debug/release against equivalent handwritten Lua with equal work & checksums.
+module App exposing (bench_wow_sim, bench_wow_ui, main)
+
+import EqHash
+import HashMap
+
+// Simulation phase: event burst (aura apply/refresh/expire) + periodic reload churn.
+sim_loop : Int -> Int -> Int -> Int -> HashMap.HashMap EqHash.Canonical Int Int -> Int
+let rec sim_loop i limit seed acc auras =
+  if i >= limit then
+    acc + HashMap.size auras
+  else
+    // Periodic addon reload churn every 250 events: clears and rebuilds state.
+    let base_map = if i > 0 && i % 250 == 0 then HashMap.empty else auras
+    let unit_id = (i * 13 + seed) % 64
+    let ev_kind = i % 5
+    let cur = Option.with_default 0 (HashMap.get unit_id base_map)
+    if ev_kind == 4 then
+      // Expire / despawn aura
+      let next_map = HashMap.remove unit_id base_map
+      sim_loop (i + 1) limit seed (acc + cur) next_map
+    else
+      // Apply or refresh aura stacks
+      let next_val = cur + (ev_kind + 1) + (seed % 7)
+      let next_map = HashMap.insert unit_id next_val base_map
+      sim_loop (i + 1) limit seed (acc + next_val) next_map
+
+@export "bench_wow_sim"
+bench_wow_sim : Int -> Int -> Int
+let bench_wow_sim events seed = sim_loop 0 events seed 0 HashMap.empty
+
+// Separated UI submission phase: frame visibility, bar fill, and alpha/state dirty updates.
+ui_loop : Int -> Int -> Int -> Int -> Int -> Int
+let rec ui_loop i limit seed prev_alpha acc =
+  if i >= limit then
+    acc
+  else
+    let slot = i % 40
+    let hp_pct = (i * 37 + seed * 11) % 101
+    let alpha = if hp_pct < 30 then 1 else if hp_pct < 80 then 2 else 3
+    let state_switch = if alpha == prev_alpha then 0 else 1
+    let bar_px = (hp_pct * 180) / 100
+    ui_loop (i + 1) limit seed alpha (acc + slot + bar_px + state_switch * 17)
+
+@export "bench_wow_ui"
+bench_wow_ui : Int -> Int -> Int
+let bench_wow_ui events seed = ui_loop 0 events seed 0 0
+
+main : Unit
+let main = ()

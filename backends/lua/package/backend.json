@@ -1,0 +1,15 @@
+{
+  "identity": {
+    "id": "flick/lua",
+    "version": "0.1.0"
+  },
+  "sha256": "9bfea316f87a24736dc1fdb76153b71dfd408f066d44b94ba1c3aca58bafd6ea",
+  "backend_api": {
+    "minimum": "0.1.0",
+    "maximum_exclusive": "0.2.0"
+  },
+  "ir": {
+    "minimum": "0.19.0",
+    "maximum_exclusive": "0.20.0"
+  }
+}

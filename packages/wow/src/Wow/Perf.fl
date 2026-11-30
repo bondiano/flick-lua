@@ -1,0 +1,77 @@
+/// Explicit, zero-magic performance counters for WoW addon workloads.
+///
+/// Tracks callbacks, scans, widget writes, skipped writes, and monotonic
+/// elapsed time (`GetTime`) without silently tuning Lua's global GC or adding
+/// hidden host observations.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Perf exposing (
+  MetricsSnapshot,
+  PerfCounters,
+  create_counters,
+  now_ms,
+  record_callback,
+  record_scan,
+  record_skipped_write,
+  record_widget_write,
+  reset_counters,
+  snapshot_counters,
+)
+
+import Ref
+import Wow.Client
+
+/// Mutable counter bundle for opt-in addon instrumentation.
+type alias PerfCounters = {
+  callbacks : Ref Int
+  scans : Ref Int
+  widget_writes : Ref Int
+  skipped_writes : Ref Int
+}
+
+/// Immutable counter snapshot safe to log or compare across runs.
+type alias MetricsSnapshot = {
+  callbacks : Int
+  scans : Int
+  widget_writes : Int
+  skipped_writes : Int
+}
+
+/// Allocates a zeroed counter bundle.
+create_counters : Unit ->{} PerfCounters
+let create_counters () = {
+  callbacks = Ref.make 0
+  scans = Ref.make 0
+  widget_writes = Ref.make 0
+  skipped_writes = Ref.make 0
+}
+
+record_callback : PerfCounters ->{} Unit
+let record_callback c = Ref.update c.callbacks (fun n -> n + 1)
+
+record_scan : PerfCounters ->{} Unit
+let record_scan c = Ref.update c.scans (fun n -> n + 1)
+
+record_widget_write : PerfCounters ->{} Unit
+let record_widget_write c = Ref.update c.widget_writes (fun n -> n + 1)
+
+record_skipped_write : PerfCounters ->{} Unit
+let record_skipped_write c = Ref.update c.skipped_writes (fun n -> n + 1)
+
+snapshot_counters : PerfCounters ->{} MetricsSnapshot
+let snapshot_counters c = {
+  callbacks = Ref.get c.callbacks
+  scans = Ref.get c.scans
+  widget_writes = Ref.get c.widget_writes
+  skipped_writes = Ref.get c.skipped_writes
+}
+
+reset_counters : PerfCounters ->{} Unit
+let reset_counters c =
+  Ref.set c.callbacks 0
+  Ref.set c.scans 0
+  Ref.set c.widget_writes 0
+  Ref.set c.skipped_writes 0
+
+/// Monotonic client clock in milliseconds (`GetTime() * 1000.0`).
+now_ms : Unit ->{} Float
+let now_ms () = Wow.Client.time () * 1000.0

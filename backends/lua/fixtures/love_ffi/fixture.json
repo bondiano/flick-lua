@@ -1,0 +1,4 @@
+{
+  "profiles": ["love", "love-luajit"],
+  "hosts": ["love"]
+}

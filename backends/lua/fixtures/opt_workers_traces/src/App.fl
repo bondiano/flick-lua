@@ -1,0 +1,175 @@
+// End-to-end #836 trace fixture: direct workers, staged arguments & first-stage
+// side-effect/failure order, captures, static vs local/dynamic dictionaries,
+// guarded matches, lazy sharing, short-circuit, List.map projections & shadowed
+// fallbacks, and #831 numeric/UTF-16 folding vs dynamic-input controls.
+module App exposing (main, combine_three)
+
+say : String -> Unit
+foreign pure say from global "print"
+  arity 1
+
+// Dynamic-input host identity helpers preventing release constant folding from
+// hiding real Lua kernel execution.
+dyn_int : Int -> Int
+foreign pure dyn_int from inline "function(x) return x end"
+  arity 1
+
+dyn_str : String -> String
+foreign pure dyn_str from inline "function(x) return x end"
+  arity 1
+
+dyn_float : Float -> Float
+foreign pure dyn_float from inline "function(x) return x end"
+  arity 1
+
+foreign module inline """
+local trace_log = {}
+local function push_trace(msg)
+  trace_log[#trace_log + 1] = msg
+end
+local function flush_trace()
+  local out = table.concat(trace_log, ",")
+  trace_log = {}
+  return out
+end
+"""
+
+trace : String -> Unit
+foreign pure trace from inline "push_trace"
+  arity 1
+
+flush_trace : Unit -> String
+foreign pure flush_trace from inline "flush_trace"
+  arity 0
+
+// Multi-arg direct worker candidate (saturated + partially applied).
+combine_three : Int -> Int -> Int -> Int
+let combine_three a b c =
+  let x = a + b
+  let y = b + c
+  let z = a + c
+  x + y + z + a * 2 + b * 3 + c * 5
+
+// Staged function: stage 1 runs observable trace BEFORE stage 2 closure returns.
+staged_add : Int -> (Int -> Int)
+let staged_add x =
+  let _ = trace ("s1:" ++ show x)
+  fun y ->
+    let _ = trace ("s2:" ++ show y)
+    x + y
+
+// Typeclass with canonical static instance AND dynamic given dictionary.
+class Score a =
+  score : a -> Int
+
+instance Score Int =
+  let score n = n * 3 + 1
+
+score_dynamic : Score a => a -> Int
+let score_dynamic v = score v
+
+// Guarded match.
+classify_guard : Option Int -> Int
+let classify_guard o =
+  match o with
+  | Some x when x > 10 -> x * 2
+  | Some x when x > 0 -> x + 100
+  | Some _ -> -1
+  | None -> 0
+
+// Short-circuit side-effect probe.
+probe_bool : String -> Bool -> Bool
+let probe_bool tag b =
+  let _ = trace tag
+  b
+
+// Shadowed local `map` fallback check.
+shadowed_map_test : List Int -> List Int
+let shadowed_map_test xs =
+  let map f ys = List.map (fun n -> f n + 10) ys
+  map (fun x -> x) xs
+
+// Self-tail-recursive accumulator.
+sum_to : Int -> Int -> Int
+let rec sum_to n acc = if n <= 0 then acc else sum_to (n - 1) (acc + n)
+
+main : Unit ->{} Unit
+let main () =
+  // 1. Direct workers + partial application
+  let w_sat = combine_three (dyn_int 2) (dyn_int 3) (dyn_int 4)
+  let partial = combine_three (dyn_int 2)
+  let w_part = partial (dyn_int 3) (dyn_int 4)
+  say ("workers:" ++ show w_sat ++ ":" ++ show w_part)
+
+  // 2. Staged argument prefix evaluation order
+  let stage1_only = staged_add 7
+  let _ = trace "mid"
+  let stage2_res = stage1_only 5
+  say ("staged:" ++ show stage2_res ++ ":" ++ flush_trace ())
+
+  // 3. Static direct instance vs dynamic dictionary evidence
+  let sc_static = score (dyn_int 4)
+  let sc_dyn = score_dynamic (dyn_int 4)
+  say ("dict:" ++ show sc_static ++ ":" ++ show sc_dyn)
+
+  // 4. Guarded matches
+  let gs = [
+    classify_guard (Some (dyn_int 15)),
+    classify_guard (Some (dyn_int 5)),
+    classify_guard (Some (dyn_int (-3))),
+    classify_guard None,
+  ]
+  say ("guards:" ++ show gs)
+
+  // 5. Lazy sharing (runs once)
+  let lazy lz =
+    let _ = trace "lazy_eval"
+    dyn_int 41 + 1
+  let l1 = await lz
+  let l2 = await lz
+  say ("lazy:" ++ show l1 ++ ":" ++ show l2 ++ ":" ++ flush_trace ())
+
+  // 6. Short-circuit order
+  let sc1 = probe_bool "a1" false && probe_bool "a2" true
+  let sc2 = probe_bool "o1" true || probe_bool "o2" false
+  let sc3 = probe_bool "a3" true && probe_bool "a4" true
+  say ("short:" ++ show (sc1, sc2, sc3) ++ ":" ++ flush_trace ())
+
+  // 7. List.map projections, captures, nested Option, and shadowed fallback
+  let items = [
+    { x = 1; inner = { y = Some 10 } },
+    { x = 2; inner = { y = None } },
+    { x = 3; inner = { y = Some 30 } },
+  ]
+  let bias = dyn_int 100
+  let xs_proj = List.map .x items
+  let ys_proj = List.map (fun r -> r.inner.y) items
+  let cap_proj = List.map (fun r -> r.x + bias) items
+  let sh_res = shadowed_map_test [1, 2, 3]
+  say ("proj:" ++ show xs_proj ++ ":" ++ show ys_proj ++ ":" ++ show cap_proj ++ ":" ++ show sh_res)
+
+  // 8. #831 numeric/UTF-16 folding vs dynamic-input controls
+  let f_len = String.length "a😀b"
+  let d_len = String.length (dyn_str "a😀b")
+  let f_slice = String.slice 1 3 "a😀b"
+  let d_slice = String.slice (dyn_int 1) (dyn_int 3) (dyn_str "a😀b")
+  let f_wrap = 2147483647 + 1
+  let d_wrap = dyn_int 2147483647 + dyn_int 1
+  let f_neg0 = show (-0.0)
+  let d_neg0 = show (dyn_float (-1.0) * 0.0)
+  let f_nan = (0.0 / 0.0) == (0.0 / 0.0)
+  let d_nan = (dyn_float 0.0 / 0.0) == (dyn_float 0.0 / 0.0)
+  say
+    ("fold:"
+      ++ show (
+        f_len == d_len,
+        f_len,
+        f_slice == d_slice,
+        f_wrap == d_wrap,
+        f_neg0 == d_neg0,
+        f_neg0,
+        f_nan == d_nan,
+      ))
+
+  // 9. Self-tail-recursive sum
+  say ("tail:" ++ show (sum_to (dyn_int 1000) 0))

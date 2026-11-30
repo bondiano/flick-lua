@@ -1,0 +1,148 @@
+// End-to-end #837 escaping & edge-case correctness fixture:
+// retained history, aliases, reentrant host callbacks, unknown callees,
+// nested `Some None` vs `Some (Some v)` vs `None`, trailing `nil` safety,
+// and distinct mutable/per-iteration closure environments in loops.
+module App exposing (main)
+
+say : String -> Unit
+foreign pure say from global "print"
+  arity 1
+
+foreign module inline """
+local host_acc = 5
+local function bump_acc(delta)
+  host_acc = host_acc + delta
+  return host_acc
+end
+local function read_acc()
+  return host_acc
+end
+local function call_reentrant(cb, n)
+  local a = cb(n)
+  local b = cb(n + 10)
+  return a + b
+end
+local function maybe_nil(flag)
+  if flag then
+    return nil
+  end
+  return 99
+end
+"""
+
+bump_acc : Int -> Int
+foreign pure bump_acc from inline "bump_acc"
+  arity 1
+
+read_acc : Unit -> Int
+foreign pure read_acc from inline "read_acc"
+  arity 0
+
+call_reentrant : (Int -> Int) -> Int -> Int
+foreign pure call_reentrant from inline "call_reentrant"
+  arity 2
+
+maybe_nil : Bool -> Option Int
+foreign pure maybe_nil from inline "maybe_nil"
+  arity 1
+  nullable
+
+// Non-inlined nested Option producer: distinguishes Some (Some v), Some None, None.
+nested_opt : Int -> Option (Option Int)
+let rec nested_opt k =
+  if k > 100 then
+    nested_opt (k - 1)
+  else if k == 0 then
+    None
+  else if k == 1 then
+    Some None
+  else
+    Some (Some (k * 10))
+
+describe_nested : Option (Option Int) -> String
+let describe_nested o =
+  match o with
+  | Some (Some v) -> "some_some:" ++ show v
+  | Some None -> "some_none"
+  | None -> "none"
+
+// Unknown callee taking a record value (must materialize canonical table).
+apply_rec : ({ x : Int; y : Int } -> Int) -> Int -> Int
+let apply_rec f a =
+  let r = { x = a; y = a + 5 }
+  f r
+
+// Retained history of records: must preserve every distinct snapshot.
+build_history : Int -> List { x : Int; y : Int }
+let rec build_history n = if n <= 0 then [] else [{ x = n; y = n * 10 }] ++ build_history (n - 1)
+
+main : Unit -> Unit
+let main () =
+  // 1. Nested `Some None` vs `Some (Some v)` vs `None` (through scalarized AND escaping uses)
+  let o0 = nested_opt 0
+  let o1 = nested_opt 1
+  let o2 = nested_opt 4
+  let r0 =
+    match o0 with
+    | Some (Some v) -> "ss:" ++ show v
+    | Some None -> "sn"
+    | None -> "n"
+  let r1 =
+    match o1 with
+    | Some (Some v) -> "ss:" ++ show v
+    | Some None -> "sn"
+    | None -> "n"
+  let r2 =
+    match o2 with
+    | Some (Some v) -> "ss:" ++ show v
+    | Some None -> "sn"
+    | None -> "n"
+  let esc_n = [
+    describe_nested (nested_opt 0),
+    describe_nested (nested_opt 1),
+    describe_nested (nested_opt 4),
+  ]
+  say ("nested:" ++ r0 ++ "," ++ r1 ++ "," ++ r2 ++ ":" ++ show esc_n)
+
+  // 2. Trailing `nil` safety from host nullable boundary
+  let n_some = maybe_nil false
+  let n_none = maybe_nil true
+  let nil_tag o =
+    match o with
+    | Some v -> "some:" ++ show v
+    | None -> "none"
+  say ("nil:" ++ nil_tag n_some ++ ":" ++ nil_tag n_none)
+
+  // 3. Aliases and retained history (no pooling / no in-place clobber)
+  let base = { x = 10; y = 20 }
+  let alias = base
+  let updated = { base with x = 99 }
+  let hist = build_history 3
+  let hist_xs = List.map .x hist
+  let hist_ys = List.map .y hist
+  say
+    ("hist:"
+      ++ show (alias.x, alias.y, updated.x, updated.y)
+      ++ ":"
+      ++ show hist_xs
+      ++ ":"
+      ++ show hist_ys)
+
+  // 4. Unknown callee materialization
+  let unk = apply_rec (fun r -> r.x + r.y) 7
+  say ("unk:" ++ show unk)
+
+  // 5. Reentrant callback reading/updating host state across re-entry
+  let re_res = call_reentrant (fun delta -> bump_acc delta) 3
+  say ("reenter:" ++ show re_res ++ ":" ++ show (read_acc ()))
+
+  // 6. Mutable / per-iteration captured closure environments in loop (NOT hoisted)
+  let mut i = 0
+  let mut fns : List (Unit -> Int) = []
+  while i < 3 do {
+    let snap = i * 10
+    fns = [fun () -> snap + 1] ++ fns
+    i = i + 1
+  }
+  let captured = List.map (fun f -> f ()) fns
+  say ("captures:" ++ show captured)

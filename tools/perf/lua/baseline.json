@@ -1,0 +1,231 @@
+{
+  "metadata": {
+    "recorded_at": "2026-11-30T09:06:42.737Z",
+    "git_rev": "bcc88f5f2ec641e0ae12d9baf126766a37421929",
+    "git_dirty": true,
+    "compiler": {
+      "binary": "flick 0.2.0",
+      "rust_profile": "e2e"
+    },
+    "component": {
+      "id": "flick/lua",
+      "version": "0.1.0",
+      "sha256": "ef2bf52b7b2ea9ae1521dea3a025048ba3ba4d9b39b616a2ed406185ae3e40d7",
+      "bytes": 3154819
+    },
+    "runtimes": {
+      "lua51": "Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio",
+      "luac": "Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio",
+      "luajit": "LuaJIT 2.1.1785763465 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/",
+      "love": "LOVE 11.5 (Mysterious Mysteries)",
+      "node": "24.21.0"
+    },
+    "hardware": {
+      "os": "linux 6.6.87.2-microsoft-standard-WSL2",
+      "arch": "x64",
+      "cpu_model": "AMD Ryzen 9 9950X3D 16-Core Processor",
+      "cpu_cores": 32,
+      "total_mem_mib": 48170
+    },
+    "settings": {
+      "warmup_reps": 3,
+      "measured_reps": 15,
+      "cold_startup_runs": 5,
+      "gc_mode_latency": "normal",
+      "gc_mode_alloc_audit": "stopped_during_single_run",
+      "jit_modes": [
+        "lua51",
+        "luajit-on",
+        "luajit-off",
+        "love-headless"
+      ]
+    }
+  },
+  "host_coverage": {
+    "hosts": {
+      "lua-5.1": {
+        "executed": true,
+        "host_version": "Lua 5.1.5  Copyright (C) 1994-2012 Lua.org, PUC-Rio",
+        "mode": "interpreter"
+      },
+      "luajit-2.1-jit-on": {
+        "executed": true,
+        "host_version": "LuaJIT 2.1.1785763465 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/",
+        "jit": true
+      },
+      "luajit-2.1-jit-off": {
+        "executed": true,
+        "host_version": "LuaJIT 2.1.1785763465 -- Copyright (C) 2005-2026 Mike Pall. https://luajit.org/",
+        "jit": false
+      },
+      "love-11.5-headless": {
+        "executed": true,
+        "host_version": "LOVE 11.5 (Mysterious Mysteries)",
+        "graphics_active": false,
+        "note": "Headless LÖVE 11.5 (t.window = false, SDL dummy drivers); real windowed GPU rendering not exercised"
+      },
+      "wow-retail-live": {
+        "executed": false,
+        "status": "missing_host",
+        "blocks_production_claim": true,
+        "note": "No live World of Warcraft Retail 12.1.5 client binary on this Linux host; verified with luac -p and Lua 5.1 deterministic simulator only"
+      },
+      "wow-forever-live": {
+        "executed": false,
+        "status": "missing_host",
+        "blocks_production_claim": true,
+        "note": "No live World of Warcraft Forever 1.60.1 client binary on this Linux host; verified with luac -p and Lua 5.1 deterministic simulator only"
+      },
+      "love-11.5-windowed-gpu": {
+        "executed": false,
+        "status": "missing_host",
+        "blocks_production_claim": true,
+        "note": "Headless LÖVE 11.5 ran with t.window=false (graphics_active=false); real GPU duration requires windowed OpenGL host"
+      }
+    },
+    "production_support_claim_blocked": true,
+    "blocking_missing_hosts": [
+      "wow-retail-live",
+      "wow-forever-live",
+      "love-11.5-windowed-gpu"
+    ]
+  },
+  "wow_addon_packages": {
+    "wow-retail": {
+      "interface": 120105,
+      "build": "12.1.5.70961",
+      "luac_valid": true,
+      "executed_on_live_client": false,
+      "status": "missing_host",
+      "blocks_production_claim": true
+    },
+    "wow-forever": {
+      "interface": 16001,
+      "build": "1.60.1.71037",
+      "luac_valid": true,
+      "executed_on_live_client": false,
+      "status": "missing_host",
+      "blocks_production_claim": true
+    }
+  },
+  "wow_profiler_guard": {
+    "guarded_without_capability": true,
+    "invoked_with_capability": true,
+    "synthetic_measured_ms": 0.013,
+    "note": "Verified guard behavior on Lua 5.1 synthetic stub; no live WoW client ran"
+  },
+  "tracked_metrics": {
+    "lua.zero_alloc_numeric.release.alloc_bytes": 0,
+    "lua.zero_alloc_numeric.release.app_bytes": 834,
+    "lua.zero_alloc_numeric.release.lua51.p50_ms": 49.234,
+    "lua.zero_alloc_numeric.release.luajit_on.p50_ms": 4.719,
+    "lua.zero_alloc_numeric.release.luajit_off.p50_ms": 28.202,
+    "lua.sync_handler_loop.release.coroutines": 0,
+    "lua.sync_handler_loop.release.lua51.p50_ms": 6.042,
+    "lua.wow_event_burst.release.lua51.sim_p50_ms": 45.063,
+    "lua.wow_event_burst.release.lua51.ui_p50_ms": 1.837,
+    "lua.love_scene_render.release.love.sim_p50_ms": 18.3917,
+    "lua.love_scene_render.release.love.render_submit_p50_ms": 1.5544,
+    "lua.love_scene_render.love.getstats_alloc_bytes": 0
+  },
+  "workloads": {
+    "zero_alloc_numeric": {
+      "kind": "zero-alloc-kernel", "work_n": 30000,
+      "equal_work": {"ok":true,"checksum":64937,"trace_digest":"numeric:30000:64937"},
+      "build": {"release_app_bytes":834,"release_total_bytes":109206,"cold_compile_ms":6765.62,"warm_compile_ms":43.98,"app_bytecode":{"instructions":112,"newtable":1,"closure":2,"call":15,"tailcall":2},"handwritten_bytes":1150},
+      "hosts": {
+        "lua51": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[48.817,59.857,59.857],"sim_iqr_ms":2.08,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":37.018,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[49.234,52.646,52.646],"sim_iqr_ms":3.651,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":42.57,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[4.194,4.924,4.924],"sim_iqr_ms":0.678,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":2.007,"love_stats_alloc_bytes":null}
+        },
+        "luajit-on": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[4.623,5.085,5.085],"sim_iqr_ms":0.3,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":1.225,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[4.719,5.245,5.245],"sim_iqr_ms":0.258,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":2.004,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.971,1.108,1.108],"sim_iqr_ms":0.092,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.096,"love_stats_alloc_bytes":null}
+        },
+        "luajit-off": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[27.503,28.224,28.224],"sim_iqr_ms":0.821,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":28.716,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[28.202,30.121,30.121],"sim_iqr_ms":0.784,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":25.972,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[3.077,3.372,3.372],"sim_iqr_ms":0.213,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":1.025,"love_stats_alloc_bytes":null}
+        },
+        "love-headless": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[4.6906,5.7524,5.7524],"sim_iqr_ms":0.381,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":1.2465,"love_stats_alloc_bytes":0},
+          "flick_release": {"sim_p50_p95_p99_ms":[4.4779,4.9729,4.9729],"sim_iqr_ms":0.3177,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":1.6165,"love_stats_alloc_bytes":0},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.9827,1.4571,1.4571],"sim_iqr_ms":0.0971,"render_p50_ms":null,"alloc_bytes":0,"retained_delta_bytes":-384,"coroutines":0,"profiler_overhead_ms":0,"love_stats_alloc_bytes":0}
+        }
+      }
+    },
+    "sync_handler_loop": {
+      "kind": "proved-sync-kernel", "work_n": 1500,
+      "equal_work": {"ok":true,"checksum":20233819,"trace_digest":"sync:1500:20233819"},
+      "build": {"release_app_bytes":1161,"release_total_bytes":109744,"cold_compile_ms":7338.33,"warm_compile_ms":43.18,"app_bytecode":{"instructions":165,"newtable":4,"closure":9,"call":14,"tailcall":6},"handwritten_bytes":719},
+      "hosts": {
+        "lua51": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[5.555,8.358,8.358],"sim_iqr_ms":1.96,"render_p50_ms":null,"alloc_bytes":3412392,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":4.017,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[6.042,6.978,6.978],"sim_iqr_ms":1.227,"render_p50_ms":null,"alloc_bytes":3412392,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":4.369,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.173,0.185,0.185],"sim_iqr_ms":0.004,"render_p50_ms":null,"alloc_bytes":192,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.406,"love_stats_alloc_bytes":null}
+        },
+        "luajit-on": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[2.521,3.823,3.823],"sim_iqr_ms":0.504,"render_p50_ms":null,"alloc_bytes":3047416,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":1.522,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[2.836,3.652,3.652],"sim_iqr_ms":0.475,"render_p50_ms":null,"alloc_bytes":3047416,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":1.692,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.008,0.02,0.02],"sim_iqr_ms":0.004,"render_p50_ms":null,"alloc_bytes":208,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.003,"love_stats_alloc_bytes":null}
+        },
+        "luajit-off": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[3.461,4.324,4.324],"sim_iqr_ms":0.412,"render_p50_ms":null,"alloc_bytes":3190808,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":4.449,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[3.499,4.672,4.672],"sim_iqr_ms":0.442,"render_p50_ms":null,"alloc_bytes":3190808,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":3.809,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.059,0.093,0.093],"sim_iqr_ms":0.014,"render_p50_ms":null,"alloc_bytes":208,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.146,"love_stats_alloc_bytes":null}
+        }
+      }
+    },
+    "wow_event_burst": {
+      "kind": "wow-addon-scene", "work_n": 1000,
+      "equal_work": {"ok":true,"checksum":134085,"trace_digest":"wow:sim=10067:ui=124018"},
+      "build": {"release_app_bytes":2543,"release_total_bytes":127209,"cold_compile_ms":7358.04,"warm_compile_ms":47.84,"app_bytecode":{"instructions":365,"newtable":1,"closure":14,"call":57,"tailcall":6},"handwritten_bytes":1794},
+      "hosts": {
+        "lua51": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[45.595,50.998,50.998],"sim_iqr_ms":3.423,"render_p50_ms":1.906,"alloc_bytes":12577912,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":38.109,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[45.063,53.617,53.617],"sim_iqr_ms":8.396,"render_p50_ms":1.837,"alloc_bytes":12577912,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":34.355,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.194,1.952,1.952],"sim_iqr_ms":0.032,"render_p50_ms":0.242,"alloc_bytes":4512,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.371,"love_stats_alloc_bytes":null}
+        },
+        "luajit-on": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[11.397,13.793,13.793],"sim_iqr_ms":1.658,"render_p50_ms":0.558,"alloc_bytes":8958400,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":5.452,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[10.787,13.334,13.334],"sim_iqr_ms":1.791,"render_p50_ms":0.58,"alloc_bytes":8981696,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":7.355,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.018,0.049,0.049],"sim_iqr_ms":0.017,"render_p50_ms":0.011,"alloc_bytes":2336,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.017,"love_stats_alloc_bytes":null}
+        },
+        "luajit-off": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[20.794,23.531,23.531],"sim_iqr_ms":2.82,"render_p50_ms":0.959,"alloc_bytes":13038528,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":14.119,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[19.955,23.592,23.592],"sim_iqr_ms":2.695,"render_p50_ms":0.859,"alloc_bytes":13038528,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":19.131,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.088,0.093,0.093],"sim_iqr_ms":0.005,"render_p50_ms":0.106,"alloc_bytes":2336,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.572,"love_stats_alloc_bytes":null}
+        }
+      }
+    },
+    "love_scene_render": {
+      "kind": "love-game-scene", "work_n": 40,
+      "equal_work": {"ok":true,"checksum":807911,"trace_digest":"love:sim=668259:ren=139652"},
+      "build": {"release_app_bytes":5046,"release_total_bytes":129724,"cold_compile_ms":7171.82,"warm_compile_ms":45.95,"app_bytecode":{"instructions":690,"newtable":3,"closure":30,"call":102,"tailcall":9},"handwritten_bytes":2068},
+      "hosts": {
+        "lua51": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[71.399,87.006,87.006],"sim_iqr_ms":10.045,"render_p50_ms":3.665,"alloc_bytes":27061552,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":56.893,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[69.85,82.831,82.831],"sim_iqr_ms":3.682,"render_p50_ms":3.662,"alloc_bytes":27061552,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":56.688,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.286,0.337,0.337],"sim_iqr_ms":0.017,"render_p50_ms":0.311,"alloc_bytes":4736,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.474,"love_stats_alloc_bytes":null}
+        },
+        "luajit-on": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[19.949,22.216,22.216],"sim_iqr_ms":0.883,"render_p50_ms":1.635,"alloc_bytes":20224384,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":8.697,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[20.216,22.346,22.346],"sim_iqr_ms":1.986,"render_p50_ms":1.81,"alloc_bytes":20224384,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":13.667,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.028,0.051,0.051],"sim_iqr_ms":0.013,"render_p50_ms":0.015,"alloc_bytes":2568,"retained_delta_bytes":376,"coroutines":0,"profiler_overhead_ms":0,"love_stats_alloc_bytes":null}
+        },
+        "luajit-off": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[40.485,47.201,47.201],"sim_iqr_ms":2.647,"render_p50_ms":2.241,"alloc_bytes":28099712,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":45.626,"love_stats_alloc_bytes":null},
+          "flick_release": {"sim_p50_p95_p99_ms":[39.838,45.02,45.02],"sim_iqr_ms":4.317,"render_p50_ms":2.309,"alloc_bytes":28099712,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":40.925,"love_stats_alloc_bytes":null},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.139,0.159,0.159],"sim_iqr_ms":0.008,"render_p50_ms":0.131,"alloc_bytes":2192,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":0.499,"love_stats_alloc_bytes":null}
+        },
+        "love-headless": {
+          "flick_debug": {"sim_p50_p95_p99_ms":[19.7065,25.4723,25.4723],"sim_iqr_ms":1.7958,"render_p50_ms":1.6879,"alloc_bytes":20224384,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":6.0957,"love_stats_alloc_bytes":0},
+          "flick_release": {"sim_p50_p95_p99_ms":[18.3917,20.458,20.458],"sim_iqr_ms":0.7506,"render_p50_ms":1.5544,"alloc_bytes":20229960,"retained_delta_bytes":0,"coroutines":0,"profiler_overhead_ms":11.6067,"love_stats_alloc_bytes":0},
+          "handwritten_lua": {"sim_p50_p95_p99_ms":[0.0194,0.046,0.046],"sim_iqr_ms":0.0121,"render_p50_ms":0.0138,"alloc_bytes":2192,"retained_delta_bytes":-768,"coroutines":0,"profiler_overhead_ms":0.0095,"love_stats_alloc_bytes":0}
+        }
+      }
+    }
+  }
+}

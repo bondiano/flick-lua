@@ -1,0 +1,148 @@
+/// Runtime VLQ source-map decoder for LÖVE 11.5 bundles.
+///
+/// Maps Lua error locations (`App.lua:42: message`) back to their original
+/// Flick source location (`src/App.fl:17: message`) using the `.lua.map` files
+/// shipped alongside each chunk in both directory and `.love` builds.
+@when "lua && love"
+module Love.SourceMap exposing (
+  map_location,
+  format_error,
+)
+
+foreign module inline """
+local _sm_b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local _sm_val = {}
+for i = 1, #_sm_b64 do
+  _sm_val[string.sub(_sm_b64, i, i)] = i - 1
+end
+
+local function _sm_decode_vlq(seg)
+  local vals = {}
+  local value = 0
+  local shift = 0
+  local factor = 1
+  for i = 1, #seg do
+    local d = _sm_val[string.sub(seg, i, i)]
+    if not d then break end
+    local low = d % 32
+    value = value + low * factor
+    if d >= 32 then
+      shift = shift + 5
+      factor = factor * 32
+    else
+      if value % 2 == 1 then
+        vals[#vals + 1] = -math.floor(value / 2)
+      else
+        vals[#vals + 1] = math.floor(value / 2)
+      end
+      value = 0
+      shift = 0
+      factor = 1
+    end
+  end
+  return vals
+end
+
+local function _sm_parse_sources(raw)
+  local block = string.match(raw, '"sources"%s*:%s*%[(.-)%]')
+  local out = {}
+  if not block then return out end
+  for s in string.gmatch(block, '"([^"]*)"') do
+    out[#out + 1] = s
+  end
+  return out
+end
+
+local function _sm_lookup(chunk, target_line)
+  if not (love and love.filesystem and love.filesystem.read) then
+    return nil
+  end
+  local raw = love.filesystem.read(chunk .. ".map")
+  if not raw then
+    return nil
+  end
+  local sources = _sm_parse_sources(raw)
+  local mappings = string.match(raw, '"mappings"%s*:%s*"([^"]*)"')
+  if not mappings then
+    return nil
+  end
+  local src_idx = 0
+  local src_line = 0
+  local gen_line = 1
+  local pos = 1
+  local len = #mappings
+  while pos <= len + 1 do
+    local semi = string.find(mappings, ";", pos, true)
+    local line_str
+    if semi then
+      line_str = string.sub(mappings, pos, semi - 1)
+      pos = semi + 1
+    else
+      line_str = string.sub(mappings, pos)
+      pos = len + 2
+    end
+    if #line_str > 0 then
+      local s_pos = 1
+      local s_len = #line_str
+      while s_pos <= s_len do
+        local comma = string.find(line_str, ",", s_pos, true)
+        local seg
+        if comma then
+          seg = string.sub(line_str, s_pos, comma - 1)
+          s_pos = comma + 1
+        else
+          seg = string.sub(line_str, s_pos)
+          s_pos = s_len + 1
+        end
+        if #seg > 0 then
+          local v = _sm_decode_vlq(seg)
+          if v[2] and v[3] then
+            src_idx = src_idx + v[2]
+            src_line = src_line + v[3]
+            if gen_line == target_line then
+              local file = sources[src_idx + 1]
+              if file then
+                return file .. ":" .. tostring(src_line + 1)
+              end
+            end
+          end
+        end
+      end
+    end
+    gen_line = gen_line + 1
+    if gen_line > target_line then
+      break
+    end
+  end
+  return nil
+end
+
+local function _sm_format_error(err_text)
+  local text = tostring(err_text)
+  local chunk, line_s, msg = string.match(text, "^(.-%.lua):(%d+):%s*(.*)$")
+  if not chunk then
+    -- Also handle LuaJIT/LÖVE bracketed chunk form `[string "App.lua"]:12: msg`
+    chunk, line_s, msg = string.match(text, '^%[string "(.-%.lua)"%]:(%d+):%s*(.*)$')
+  end
+  if chunk and line_s then
+    local mapped = _sm_lookup(chunk, tonumber(line_s))
+    if mapped then
+      return mapped .. ": " .. (msg or "")
+    end
+  end
+  return text
+end
+"""
+
+/// Maps a generated Lua chunk path and 1-based line number to its Flick
+/// `path:line` location using `<chunk>.map` from the LÖVE filesystem.
+map_location : String -> Int ->{} Option String
+foreign map_location from inline "_sm_lookup"
+  arity 2
+  nullable
+
+/// Formats a raw Lua runtime error string, rewriting any mapped `<chunk>.lua:<line>`
+/// prefix to `<flick-file>.fl:<line>`.
+format_error : String ->{} String
+foreign format_error from inline "_sm_format_error"
+  arity 1

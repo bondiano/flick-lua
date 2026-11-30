@@ -1,0 +1,105 @@
+module App exposing (main)
+
+import List
+
+@lua "secret"
+type SecretHealth
+
+foreign module inline """
+-- Deterministic Blizzard Midnight secret poison simulator:
+-- Any generic Lua observation (comparison, arithmetic, length, indexing,
+-- calling, formatting, concatenation) raises immediately. Only approved
+-- host sinks read the real value from the private weak-keyed vault.
+local vault = setmetatable({}, { __mode = "k" })
+local function trap(op)
+  return function()
+    error("FORBIDDEN_SECRET_OBSERVATION:" .. op)
+  end
+end
+local secret_mt = {
+  __eq = trap("eq"),
+  __lt = trap("lt"),
+  __le = trap("le"),
+  __add = trap("add"),
+  __sub = trap("sub"),
+  __mul = trap("mul"),
+  __div = trap("div"),
+  __mod = trap("mod"),
+  __pow = trap("pow"),
+  __unm = trap("unm"),
+  __len = trap("len"),
+  __index = trap("index"),
+  __newindex = trap("newindex"),
+  __call = trap("call"),
+  __tostring = trap("tostring"),
+  __concat = trap("concat"),
+}
+
+local function make_secret_hp(v)
+  local proxy = setmetatable({}, secret_mt)
+  vault[proxy] = v
+  return proxy
+end
+
+local function sink_status_bar(sec)
+  local v = vault[sec]
+  if v == nil then error("NOT_A_SECRET") end
+  return "bar=" .. tostring(v)
+end
+
+local function sink_tagged_bar(label, sec)
+  local v = vault[sec]
+  if v == nil then error("NOT_A_SECRET") end
+  return label .. ":" .. tostring(v)
+end
+"""
+
+say : String ->{} Unit
+foreign say from global "print"
+  arity 1
+
+read_secret_hp : Int ->{} SecretHealth
+foreign read_secret_hp from inline "make_secret_hp"
+  arity 1
+  secret_result
+  combat runtime_check
+
+apply_bar : SecretHealth ->{} String
+foreign apply_bar from inline "sink_status_bar"
+  arity 1
+  secret_sink
+
+apply_tagged_bar : String -> SecretHealth ->{} String
+foreign apply_tagged_bar from inline "sink_tagged_bar"
+  arity 2
+  secret_arg 1
+
+pass_through : a -> a
+let pass_through x = x
+
+main : Unit ->{} Unit
+let main () =
+  let s1 = read_secret_hp 85
+  let s2 = pass_through s1
+  let wrapped = Some s2
+  let pair = ("hp", s2)
+  let list = [s1, read_secret_hp 42]
+  let from_opt =
+    match wrapped with
+    | Some s -> apply_bar s
+    | None -> "none"
+  let (tag, from_pair_val) = pair
+  let from_pair = apply_tagged_bar tag from_pair_val
+  let from_list =
+    match List.get 1 list with
+    | Some s -> apply_tagged_bar "boss" s
+    | None -> "missing"
+  let t = task {
+    let s3 = read_secret_hp 100
+    apply_bar s3
+  }
+  let from_task = await t
+  say ("opt:" ++ from_opt)
+  say ("pair:" ++ from_pair)
+  say ("list:" ++ from_list)
+  say ("task:" ++ from_task)

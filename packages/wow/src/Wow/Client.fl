@@ -1,0 +1,80 @@
+/// Typed World of Warcraft client, zone, addon-metadata, and secret-aware unit
+/// query bindings over the pinned `wow-retail` / `wow-forever` API snapshots.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Client exposing (
+  addon_metadata,
+  build_info,
+  is_addon_loaded,
+  real_zone_text,
+  realm_name,
+  safe_unit_name,
+  sub_zone_text,
+  time,
+  unit_affecting_combat_secret,
+  unit_name_secret,
+  zone_text,
+)
+
+import Wow.Security
+
+/// Returns `(version, build, date, tocInterface)` from `GetBuildInfo()`.
+build_info : Unit ->{} (String, String, String, Int)
+foreign build_info from global "GetBuildInfo"
+  arity 0
+  returns multi
+
+/// Returns monotonic client uptime in seconds (`GetTime()`).
+time : Unit ->{} Float
+foreign time from global "GetTime"
+  arity 0
+
+/// Returns the player's current zone display text (`GetZoneText()`).
+zone_text : Unit ->{} String
+foreign zone_text from global "GetZoneText"
+  arity 0
+
+/// Returns the canonical zone name (`GetRealZoneText()`).
+real_zone_text : Unit ->{} String
+foreign real_zone_text from global "GetRealZoneText"
+  arity 0
+
+/// Returns the current sub-zone name (`GetSubZoneText()`).
+sub_zone_text : Unit ->{} String
+foreign sub_zone_text from global "GetSubZoneText"
+  arity 0
+
+/// Returns the current realm name (`GetRealmName()`).
+realm_name : Unit ->{} String
+foreign realm_name from global "GetRealmName"
+  arity 0
+
+/// Reads a `.toc` metadata header for `addon` (`C_AddOns.GetAddOnMetadata`).
+addon_metadata : String -> String ->{} Option String
+foreign addon_metadata from global "C_AddOns.GetAddOnMetadata"
+  arity 2
+  nullable
+
+/// Returns `(loadedOrLoading, loaded)` from `C_AddOns.IsAddOnLoaded`.
+is_addon_loaded : String ->{} (Bool, Bool)
+foreign is_addon_loaded from global "C_AddOns.IsAddOnLoaded"
+  arity 1
+  returns multi
+
+/// Queries `UnitName(unit)` returning `(name, realm)` wrapped as `SecretValue`
+/// so Midnight combat-secret metadata is never silently dropped.
+unit_name_secret : String ->{} (Wow.Security.SecretValue, Wow.Security.SecretValue)
+foreign unit_name_secret from global "UnitName"
+  arity 1
+  returns multi
+
+/// Queries `UnitAffectingCombat(unit)` wrapped as `SecretValue`.
+unit_affecting_combat_secret : String ->{} Wow.Security.SecretValue
+foreign unit_affecting_combat_secret from global "UnitAffectingCombat"
+  arity 1
+
+/// Reads `UnitName(unit)` and explicitly verifies it is non-secret and
+/// accessible before returning a plain `String`.
+safe_unit_name : String ->{; Wow.Security.SecretAccessError} String
+let safe_unit_name unit =
+  let (name_secret, _) = unit_name_secret unit
+  Wow.Security.unwrap_accessible_string ("UnitName(" ++ unit ++ ")") name_secret

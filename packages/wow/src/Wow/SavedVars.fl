@@ -1,0 +1,509 @@
+/// Typed `SavedVariables` plain-data schema codec and versioned migration
+/// engine for World of Warcraft addons.
+///
+/// Explicitly persists ONLY plain schema-encoded values (`SavedValue`:
+/// booleans, finite numbers, strings, dense arrays, string-keyed objects) and
+/// rejects closures, userdata, threads, non-finite floats, WoW Midnight secret
+/// values/tables, cyclic tables, and private Flick `_tag` layouts at the
+/// boundary.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.SavedVars exposing (
+  LoadedState(..),
+  SavedValue(..),
+  SavedVarError(..),
+  decode_bool,
+  decode_field,
+  decode_float,
+  decode_int,
+  decode_list,
+  decode_object,
+  decode_string,
+  load_and_migrate,
+  save_versioned,
+  validate_global,
+)
+
+import List
+
+/// Explicit plain-data wire representation admitted into WoW `SavedVariables`.
+/// Cannot hold closures, userdata, `Frame` handles, `SecretValue`, or private
+/// Flick ADT layouts.
+type SavedValue =
+  | SavedNull
+  | SavedBool Bool
+  | SavedInt Int
+  | SavedFloat Float
+  | SavedString String
+  | SavedList (List SavedValue)
+  | SavedObject (List (String, SavedValue))
+
+/// Typed errors raised when validating, loading, migrating, or saving
+/// `SavedVariables` globals.
+type SavedVarError =
+  | UnsafeValue String
+  | FutureSchemaVersion Int Int
+  | MigrationFailed Int String
+  | DecodeFailed String
+
+/// Outcome of loading and migrating a versioned `SavedVariables` global.
+type LoadedState a = Fresh a | Current a | Migrated Int Int a
+
+type RawNode
+
+foreign module inline """
+local function wow_sv_is_secret(v)
+  local is_sv = _G and rawget(_G, "issecretvalue")
+  if type(is_sv) == "function" and is_sv(v) then
+    return true
+  end
+  local can_av = _G and rawget(_G, "canaccessvalue")
+  if type(can_av) == "function" and not can_av(v) then
+    return true
+  end
+  if type(v) == "table" then
+    local is_st = _G and rawget(_G, "issecrettable")
+    if type(is_st) == "function" and is_st(v) then
+      return true
+    end
+    local can_at = _G and rawget(_G, "canaccesstable")
+    if type(can_at) == "function" and not can_at(v) then
+      return true
+    end
+  end
+  return false
+end
+
+local function wow_sv_validate(v, seen, path)
+  if v == nil then
+    return true, nil
+  end
+  if wow_sv_is_secret(v) then
+    return false, "secret value rejected at " .. path
+  end
+  local t = type(v)
+  if t == "boolean" or t == "string" then
+    return true, nil
+  end
+  if t == "number" then
+    if v ~= v or v == 1 / 0 or v == -1 / 0 then
+      return false, "non-finite number rejected at " .. path
+    end
+    return true, nil
+  end
+  if t ~= "table" then
+    return false, "unsafe Lua type `" .. t .. "` rejected at " .. path
+  end
+  if seen[v] then
+    return false, "cyclic table rejected at " .. path
+  end
+  if rawget(v, "_tag") ~= nil then
+    return false, "private Flick tagged layout rejected at " .. path
+  end
+  if getmetatable(v) ~= nil then
+    return false, "table with metatable rejected at " .. path
+  end
+  seen[v] = true
+  local has_int, has_str = false, false
+  local max_i, count_i = 0, 0
+  for k, val in pairs(v) do
+    if wow_sv_is_secret(k) then
+      seen[v] = nil
+      return false, "secret table key rejected at " .. path
+    end
+    local kt = type(k)
+    if kt == "string" then
+      if string.sub(k, 1, 1) == "$" then
+        seen[v] = nil
+        return false, "private Flick dictionary key rejected at " .. path .. "." .. k
+      end
+      has_str = true
+      local ok, err = wow_sv_validate(val, seen, path .. "." .. k)
+      if not ok then
+        seen[v] = nil
+        return false, err
+      end
+    elseif kt == "number" and k >= 1 and math.floor(k) == k then
+      has_int = true
+      count_i = count_i + 1
+      if k > max_i then
+        max_i = k
+      end
+      local ok, err = wow_sv_validate(val, seen, path .. "[" .. tostring(k) .. "]")
+      if not ok then
+        seen[v] = nil
+        return false, err
+      end
+    else
+      seen[v] = nil
+      return false, "unsupported table key type `" .. kt .. "` at " .. path
+    end
+  end
+  seen[v] = nil
+  if has_int and has_str then
+    return false, "mixed array/object table rejected at " .. path
+  end
+  if has_int and max_i ~= count_i then
+    return false, "sparse array table rejected at " .. path
+  end
+  return true, nil
+end
+
+local function wow_sv_validate_global(name)
+  if type(_G) ~= "table" then
+    return false, "global environment unavailable"
+  end
+  local v = rawget(_G, name)
+  if v == nil then
+    return true, true
+  end
+  local ok, err = wow_sv_validate(v, {}, name)
+  if not ok then
+    return false, err
+  end
+  return true, true
+end
+
+local function wow_sv_read_global(name)
+  if type(_G) ~= "table" then
+    return false, "global environment unavailable"
+  end
+  local v = rawget(_G, name)
+  if v == nil then
+    return true, nil
+  end
+  local ok, err = wow_sv_validate(v, {}, name)
+  if not ok then
+    return false, err
+  end
+  return true, v
+end
+
+local function wow_sv_write_global(name, node)
+  if type(_G) ~= "table" then
+    return false, "global environment unavailable"
+  end
+  local ok, err = wow_sv_validate(node, {}, name)
+  if not ok then
+    return false, err
+  end
+  rawset(_G, name, node)
+  return true, true
+end
+
+local function wow_sv_node_kind(v)
+  if v == nil then return "null" end
+  local t = type(v)
+  if t == "boolean" then return "bool" end
+  if t == "string" then return "string" end
+  if t == "number" then
+    if math.floor(v) == v and v >= -2147483648 and v <= 2147483647 then
+      return "int"
+    end
+    return "float"
+  end
+  if t == "table" then
+    local has_int = false
+    for k in pairs(v) do
+      if type(k) == "number" then
+        has_int = true
+        break
+      end
+    end
+    return has_int and "list" or "object"
+  end
+  return "invalid"
+end
+
+local function wow_sv_as_bool(v) return v == true end
+local function wow_sv_as_int(v) return v end
+local function wow_sv_as_float(v) return v end
+local function wow_sv_as_string(v) return v end
+local function wow_sv_list_items(v)
+  local out = {}
+  for i = 1, #v do out[i] = v[i] end
+  return out
+end
+local function wow_sv_object_keys(v)
+  local keys = {}
+  for k in pairs(v) do
+    if type(k) == "string" then keys[#keys + 1] = k end
+  end
+  table.sort(keys)
+  return keys
+end
+local function wow_sv_object_get(v, k) return v[k] end
+
+local function wow_sv_mk_null() return nil end
+local function wow_sv_mk_bool(b) return b end
+local function wow_sv_mk_int(n) return n end
+local function wow_sv_mk_float(n) return n end
+local function wow_sv_mk_string(s) return s end
+local function wow_sv_mk_table() return {} end
+local function wow_sv_list_push(tbl, item) tbl[#tbl + 1] = item end
+local function wow_sv_obj_set(tbl, k, item) tbl[k] = item end
+"""
+
+raw_validate_global : String ->{} Result String Unit
+foreign raw_validate_global from inline "wow_sv_validate_global"
+  arity 1
+  returns ok_err
+
+raw_read_global : String ->{} Result String (Option RawNode)
+foreign raw_read_global from inline "wow_sv_read_global"
+  arity 1
+  returns ok_err
+
+raw_write_global : String -> RawNode ->{} Result String Unit
+foreign raw_write_global from inline "wow_sv_write_global"
+  arity 2
+  returns ok_err
+
+raw_node_kind : RawNode ->{} String
+foreign raw_node_kind from inline "wow_sv_node_kind"
+  arity 1
+
+raw_as_bool : RawNode ->{} Bool
+foreign raw_as_bool from inline "wow_sv_as_bool"
+  arity 1
+
+raw_as_int : RawNode ->{} Int
+foreign raw_as_int from inline "wow_sv_as_int"
+  arity 1
+
+raw_as_float : RawNode ->{} Float
+foreign raw_as_float from inline "wow_sv_as_float"
+  arity 1
+
+raw_as_string : RawNode ->{} String
+foreign raw_as_string from inline "wow_sv_as_string"
+  arity 1
+
+raw_list_items : RawNode ->{} List RawNode
+foreign raw_list_items from inline "wow_sv_list_items"
+  arity 1
+
+raw_object_keys : RawNode ->{} List String
+foreign raw_object_keys from inline "wow_sv_object_keys"
+  arity 1
+
+raw_object_get : RawNode -> String ->{} RawNode
+foreign raw_object_get from inline "wow_sv_object_get"
+  arity 2
+
+raw_mk_null : Unit ->{} RawNode
+foreign raw_mk_null from inline "wow_sv_mk_null"
+  arity 0
+
+raw_mk_bool : Bool ->{} RawNode
+foreign raw_mk_bool from inline "wow_sv_mk_bool"
+  arity 1
+
+raw_mk_int : Int ->{} RawNode
+foreign raw_mk_int from inline "wow_sv_mk_int"
+  arity 1
+
+raw_mk_float : Float ->{} RawNode
+foreign raw_mk_float from inline "wow_sv_mk_float"
+  arity 1
+
+raw_mk_string : String ->{} RawNode
+foreign raw_mk_string from inline "wow_sv_mk_string"
+  arity 1
+
+raw_mk_table : Unit ->{} RawNode
+foreign raw_mk_table from inline "wow_sv_mk_table"
+  arity 0
+
+raw_list_push : RawNode -> RawNode ->{} Unit
+foreign raw_list_push from inline "wow_sv_list_push"
+  arity 2
+
+raw_obj_set : RawNode -> String -> RawNode ->{} Unit
+foreign raw_obj_set from inline "wow_sv_obj_set"
+  arity 3
+
+/// Validates that the SavedVariables global `name` contains only plain data
+/// (no closures, userdata, secrets, metatables, cycles, or private `_tag`s).
+validate_global : String ->{} Result SavedVarError Unit
+let validate_global name =
+  match raw_validate_global name with
+  | Ok () -> Ok ()
+  | Err msg -> Err (UnsafeValue msg)
+
+encode_node : SavedValue ->{} RawNode
+let rec encode_node value =
+  match value with
+  | SavedNull -> raw_mk_null ()
+  | SavedBool b -> raw_mk_bool b
+  | SavedInt n -> raw_mk_int n
+  | SavedFloat x -> raw_mk_float x
+  | SavedString s -> raw_mk_string s
+  | SavedList items ->
+    let tbl = raw_mk_table ()
+    fill_list : List SavedValue ->{} RawNode
+    let rec fill_list xs =
+      match xs with
+      | [] -> tbl
+      | [item, ...rest] ->
+        raw_list_push tbl (encode_node item)
+        fill_list rest
+    fill_list items
+  | SavedObject entries ->
+    let tbl = raw_mk_table ()
+    fill_obj : List (String, SavedValue) ->{} RawNode
+    let rec fill_obj xs =
+      match xs with
+      | [] -> tbl
+      | [(k, v), ...rest] ->
+        raw_obj_set tbl k (encode_node v)
+        fill_obj rest
+    fill_obj entries
+
+rec {
+  decode_node : RawNode ->{} Result SavedVarError SavedValue
+  let decode_node node =
+    match raw_node_kind node with
+    | "null" -> Ok SavedNull
+    | "bool" -> Ok (SavedBool (raw_as_bool node))
+    | "int" -> Ok (SavedInt (raw_as_int node))
+    | "float" -> Ok (SavedFloat (raw_as_float node))
+    | "string" -> Ok (SavedString (raw_as_string node))
+    | "list" -> decode_list_nodes (raw_list_items node) []
+    | "object" -> decode_object_keys node (raw_object_keys node) []
+    | other -> Err (UnsafeValue ("unsupported SavedVariables node kind: " ++ other))
+
+  decode_list_nodes : List RawNode -> List SavedValue ->{} Result SavedVarError SavedValue
+  let decode_list_nodes nodes acc =
+    match nodes with
+    | [] -> Ok (SavedList (List.reverse acc))
+    | [node, ...rest] ->
+      match decode_node node with
+      | Err e -> Err e
+      | Ok v -> decode_list_nodes rest ([v] ++ acc)
+
+  decode_object_keys :
+    RawNode -> List String -> List (String, SavedValue) ->{} Result SavedVarError SavedValue
+  let decode_object_keys tbl keys acc =
+    match keys with
+    | [] -> Ok (SavedObject (List.reverse acc))
+    | [key, ...rest] ->
+      match decode_node (raw_object_get tbl key) with
+      | Err e -> Err e
+      | Ok v -> decode_object_keys tbl rest ([(key, v)] ++ acc)
+}
+
+/// Looks up a field in a `SavedObject`.
+decode_field : String -> SavedValue -> Result String SavedValue
+let decode_field key value =
+  match value with
+  | SavedObject entries ->
+    find_entry : List (String, SavedValue) -> Result String SavedValue
+    let rec find_entry xs =
+      match xs with
+      | [] -> Err ("missing field `" ++ key ++ "`")
+      | [(k, v), ...rest] -> if k == key then Ok v else find_entry rest
+    find_entry entries
+  | _ -> Err ("expected SavedObject when reading `" ++ key ++ "`")
+
+decode_bool : SavedValue -> Result String Bool
+let decode_bool value =
+  match value with
+  | SavedBool b -> Ok b
+  | _ -> Err "expected SavedBool"
+
+decode_int : SavedValue -> Result String Int
+let decode_int value =
+  match value with
+  | SavedInt n -> Ok n
+  | _ -> Err "expected SavedInt"
+
+decode_float : SavedValue -> Result String Float
+let decode_float value =
+  match value with
+  | SavedFloat x -> Ok x
+  | SavedInt n -> Ok (Int.to_float n)
+  | _ -> Err "expected SavedFloat"
+
+decode_string : SavedValue -> Result String String
+let decode_string value =
+  match value with
+  | SavedString s -> Ok s
+  | _ -> Err "expected SavedString"
+
+decode_list : SavedValue -> Result String (List SavedValue)
+let decode_list value =
+  match value with
+  | SavedList xs -> Ok xs
+  | _ -> Err "expected SavedList"
+
+decode_object : SavedValue -> Result String (List (String, SavedValue))
+let decode_object value =
+  match value with
+  | SavedObject xs -> Ok xs
+  | _ -> Err "expected SavedObject"
+
+run_migrations :
+  Int ->
+  Int ->
+  (Int -> SavedValue -> Result String SavedValue) ->
+  SavedValue ->
+  Result SavedVarError SavedValue
+let rec run_migrations version target migrate value =
+  if version == target then
+    Ok value
+  else if version > target then
+    Err (FutureSchemaVersion version target)
+  else
+    match migrate version value with
+    | Err msg -> Err (MigrationFailed version msg)
+    | Ok next -> run_migrations (version + 1) target migrate next
+
+/// Reads `_G[global_name]`, rejects unsafe/secret/private values, runs
+/// step-by-step schema migrations up to `current_version`, and decodes `a`.
+load_and_migrate :
+  String ->
+  Int ->
+  (Int -> SavedValue -> Result String SavedValue) ->
+  (SavedValue -> Result String a) ->
+  a ->{}
+  Result SavedVarError (LoadedState a)
+let load_and_migrate global_name current_version migrate decode default_val =
+  match raw_read_global global_name with
+  | Err msg -> Err (UnsafeValue msg)
+  | Ok None -> Ok (Fresh default_val)
+  | Ok (Some raw) ->
+    match decode_node raw with
+    | Err e -> Err e
+    | Ok root ->
+      let stored_ver =
+        match decode_field "schema_version" root with
+        | Ok (SavedInt v) -> Ok v
+        | Ok _ -> Err (DecodeFailed "`schema_version` must be an integer")
+        | Err _ -> Ok 0
+      match stored_ver with
+      | Err e -> Err e
+      | Ok v ->
+        if v > current_version then
+          Err (FutureSchemaVersion v current_version)
+        else
+          match run_migrations v current_version migrate root with
+          | Err e -> Err e
+          | Ok migrated ->
+            match decode migrated with
+            | Err msg -> Err (DecodeFailed msg)
+            | Ok value ->
+              if v == current_version then
+                Ok (Current value)
+              else
+                Ok (Migrated v current_version value)
+
+/// Encodes `value` to a plain `SavedObject`, stamps `schema_version`, validates
+/// the generated Lua table, and writes it to `_G[global_name]`.
+save_versioned :
+  String -> Int -> (a -> List (String, SavedValue)) -> a ->{} Result SavedVarError Unit
+let save_versioned global_name current_version encode value =
+  let fields = [("schema_version", SavedInt current_version)] ++ encode value
+  let raw = encode_node (SavedObject fields)
+  match raw_write_global global_name raw with
+  | Ok () -> Ok ()
+  | Err msg -> Err (UnsafeValue msg)

@@ -1,0 +1,409 @@
+/// Opt-in LuaJIT `ffi` packed entity buffer over public LÖVE 11.5 `love.data.newByteData`
+/// and `ByteData:getFFIPointer()` (`#841`).
+///
+/// Safety and capability contracts:
+/// - Gated by `@when "lua && love && ffi"`: requires `[target.lua] dialect = "luajit"`
+///   and `ffi = true`. Portable projects without `ffi` continue using `Love.Buffer`.
+/// - Uses ONLY public LÖVE `love.data.newByteData` + `:getFFIPointer()` and LuaJIT `ffi.cast`
+///   — never touches private LÖVE C++ internals.
+/// - Retains the parent `ByteData` userdata strongly on the buffer table (`parent_bd`) for the
+///   entire lifetime of the buffer (including across reallocation growth) and clears raw pointers
+///   before `:release()`, so LuaJIT GC can never collect backing memory while a pointer is live.
+/// - Preserves exact double-precision (`double`) positions/velocities, 32-bit integer (`int32_t`)
+///   ids/flags, checked `0 <= index < length` bounds, and `BufferReleased` checks matching `Soa2D`.
+@when "lua && love && ffi"
+module Love.FfiBuffer exposing (
+  PackedSoa2D,
+  limitations,
+  new_packed_soa2d,
+  packed_length,
+  packed_capacity,
+  packed_byte_size,
+  packed_has_live_parent,
+  packed_is_released,
+  packed_push,
+  packed_get,
+  packed_set_pos,
+  packed_set_vel,
+  packed_swap_remove,
+  packed_clear,
+  packed_step_bounded,
+  release_packed_soa2d,
+)
+
+import Love.Buffer exposing (Bounds2D, BufferError(..), Entity2D, max_buffer_capacity)
+
+/// Documented limitations of `PackedSoa2D` compared to portable `Love.Buffer`.
+limitations : String
+let limitations =
+  "Requires LuaJIT (`dialect = \"luajit\"`, `ffi = true`) and LÖVE `love.data.newByteData`; fixed numeric layout (`double` x/y/vx/vy + `int32_t` id/flags, 40 bytes/entity, cannot store closures or arbitrary Flick ADTs); requires explicit `release_packed_soa2d` to free `ByteData` deterministically."
+
+/// Opaque packed `ByteData` + LuaJIT `ffi` SoA 2D entity buffer (40 bytes per slot: 4 doubles + 2 int32s).
+type PackedSoa2D
+
+foreign module inline """
+local _ffi = require("ffi")
+
+local function _packed_alloc_backing(cap)
+  local slots = cap > 0 and cap or 1
+  local float_bytes = slots * 4 * 8
+  local int_bytes = slots * 2 * 4
+  local bd_f = love.data.newByteData(float_bytes)
+  local bd_i = love.data.newByteData(int_bytes)
+  local ptr_f = _ffi.cast("double*", bd_f:getFFIPointer())
+  local ptr_i = _ffi.cast("int32_t*", bd_i:getFFIPointer())
+  return bd_f, bd_i, ptr_f, ptr_i, float_bytes + int_bytes
+end
+
+local function _packed_new(cap)
+  local bd_f, bd_i, ptr_f, ptr_i, bytes = _packed_alloc_backing(cap)
+  return {
+    parent_bd_f = bd_f,
+    parent_bd_i = bd_i,
+    ptr_f = ptr_f,
+    ptr_i = ptr_i,
+    bytes = bytes,
+    len = 0,
+    cap = cap,
+    slots = cap > 0 and cap or 1,
+    released = false,
+  }
+end
+
+local function _packed_grow(p, needed)
+  if needed <= p.slots then
+    if needed > p.cap then
+      p.cap = needed
+    end
+    return
+  end
+  local new_cap = p.slots * 2
+  if new_cap < needed then
+    new_cap = needed
+  end
+  local bd_f, bd_i, ptr_f, ptr_i, bytes = _packed_alloc_backing(new_cap)
+  local n = p.len
+  if n > 0 then
+    _ffi.copy(ptr_f, p.ptr_f, n * 4 * 8)
+    _ffi.copy(ptr_i, p.ptr_i, n * 2 * 4)
+  end
+  local old_f, old_i = p.parent_bd_f, p.parent_bd_i
+  p.parent_bd_f = bd_f
+  p.parent_bd_i = bd_i
+  p.ptr_f = ptr_f
+  p.ptr_i = ptr_i
+  p.bytes = bytes
+  p.cap = new_cap
+  p.slots = new_cap
+  old_f:release()
+  old_i:release()
+end
+
+local function _packed_len(p)
+  return p.len
+end
+
+local function _packed_cap(p)
+  return p.cap
+end
+
+local function _packed_bytes(p)
+  return p.bytes
+end
+
+local function _packed_has_parent(p)
+  return (not p.released)
+    and p.parent_bd_f ~= nil
+    and p.parent_bd_i ~= nil
+    and type(p.parent_bd_f) == "userdata"
+end
+
+local function _packed_released(p)
+  return p.released == true
+end
+
+local function _packed_push(p, id, x, y, vx, vy, fl)
+  local idx = p.len
+  _packed_grow(p, idx + 1)
+  local fb = idx * 4
+  local ib = idx * 2
+  p.ptr_f[fb] = x
+  p.ptr_f[fb + 1] = y
+  p.ptr_f[fb + 2] = vx
+  p.ptr_f[fb + 3] = vy
+  p.ptr_i[ib] = id
+  p.ptr_i[ib + 1] = fl
+  p.len = idx + 1
+  return p.len
+end
+
+local function _packed_get(p, idx)
+  local fb = idx * 4
+  local ib = idx * 2
+  return tonumber(p.ptr_i[ib]),
+    tonumber(p.ptr_f[fb]),
+    tonumber(p.ptr_f[fb + 1]),
+    tonumber(p.ptr_f[fb + 2]),
+    tonumber(p.ptr_f[fb + 3]),
+    tonumber(p.ptr_i[ib + 1])
+end
+
+local function _packed_set_pos(p, idx, x, y)
+  local fb = idx * 4
+  p.ptr_f[fb] = x
+  p.ptr_f[fb + 1] = y
+end
+
+local function _packed_set_vel(p, idx, vx, vy)
+  local fb = idx * 4
+  p.ptr_f[fb + 2] = vx
+  p.ptr_f[fb + 3] = vy
+end
+
+local function _packed_swap_remove(p, idx)
+  local last = p.len - 1
+  local fb = idx * 4
+  local ib = idx * 2
+  local id = tonumber(p.ptr_i[ib])
+  local x = tonumber(p.ptr_f[fb])
+  local y = tonumber(p.ptr_f[fb + 1])
+  local vx = tonumber(p.ptr_f[fb + 2])
+  local vy = tonumber(p.ptr_f[fb + 3])
+  local fl = tonumber(p.ptr_i[ib + 1])
+  if idx < last then
+    local lfb = last * 4
+    local lib = last * 2
+    p.ptr_f[fb] = p.ptr_f[lfb]
+    p.ptr_f[fb + 1] = p.ptr_f[lfb + 1]
+    p.ptr_f[fb + 2] = p.ptr_f[lfb + 2]
+    p.ptr_f[fb + 3] = p.ptr_f[lfb + 3]
+    p.ptr_i[ib] = p.ptr_i[lib]
+    p.ptr_i[ib + 1] = p.ptr_i[lib + 1]
+  end
+  p.len = last
+  return id, x, y, vx, vy, fl
+end
+
+local function _packed_clear(p)
+  p.len = 0
+end
+
+local function _packed_step_bounded(p, dt, min_x, max_x, min_y, max_y)
+  local pf = p.ptr_f
+  local pi = p.ptr_i
+  local n = p.len
+  local bounces = 0
+  local sum = 0.0
+  for i = 0, n - 1 do
+    if pi[i * 2 + 1] ~= 0 then
+      local fb = i * 4
+      local nx = pf[fb] + pf[fb + 2] * dt
+      local ny = pf[fb + 1] + pf[fb + 3] * dt
+      if nx < min_x then
+        nx = min_x
+        pf[fb + 2] = -pf[fb + 2]
+        bounces = bounces + 1
+      elseif nx > max_x then
+        nx = max_x
+        pf[fb + 2] = -pf[fb + 2]
+        bounces = bounces + 1
+      end
+      if ny < min_y then
+        ny = min_y
+        pf[fb + 3] = -pf[fb + 3]
+        bounces = bounces + 1
+      elseif ny > max_y then
+        ny = max_y
+        pf[fb + 3] = -pf[fb + 3]
+        bounces = bounces + 1
+      end
+      pf[fb] = nx
+      pf[fb + 1] = ny
+      sum = sum + nx + ny * 0.5
+    end
+  end
+  return bounces, sum
+end
+
+local function _packed_release(p)
+  if not p.released then
+    p.released = true
+    p.len = 0
+    p.cap = 0
+    p.bytes = 0
+    p.ptr_f = nil
+    p.ptr_i = nil
+    local bf, bi = p.parent_bd_f, p.parent_bd_i
+    p.parent_bd_f = nil
+    p.parent_bd_i = nil
+    if bf ~= nil then
+      bf:release()
+    end
+    if bi ~= nil then
+      bi:release()
+    end
+  end
+end
+"""
+
+raw_packed_new : Int ->{} PackedSoa2D
+foreign raw_packed_new from inline "_packed_new"
+  arity 1
+
+/// Current live entity count of `packed`.
+packed_length : PackedSoa2D ->{} Int
+foreign packed_length from inline "_packed_len"
+  arity 1
+
+/// Current capacity of `packed`.
+packed_capacity : PackedSoa2D ->{} Int
+foreign packed_capacity from inline "_packed_cap"
+  arity 1
+
+/// Allocated native `ByteData` byte count currently held by `packed` (`0` after release).
+packed_byte_size : PackedSoa2D ->{} Int
+foreign packed_byte_size from inline "_packed_bytes"
+  arity 1
+
+/// Whether `packed` retains live parent `ByteData` userdata references guarding its FFI pointers.
+packed_has_live_parent : PackedSoa2D ->{} Bool
+foreign packed_has_live_parent from inline "_packed_has_parent"
+  arity 1
+
+/// Whether `packed` has been explicitly released.
+packed_is_released : PackedSoa2D ->{} Bool
+foreign packed_is_released from inline "_packed_released"
+  arity 1
+
+raw_packed_push : PackedSoa2D -> Int -> Float -> Float -> Float -> Float -> Int ->{} Int
+foreign raw_packed_push from inline "_packed_push"
+  arity 7
+
+raw_packed_get : PackedSoa2D -> Int ->{} (Int, Float, Float, Float, Float, Int)
+foreign raw_packed_get from inline "_packed_get"
+  arity 2
+  returns multi
+
+raw_packed_set_pos : PackedSoa2D -> Int -> Float -> Float ->{} Unit
+foreign raw_packed_set_pos from inline "_packed_set_pos"
+  arity 4
+
+raw_packed_set_vel : PackedSoa2D -> Int -> Float -> Float ->{} Unit
+foreign raw_packed_set_vel from inline "_packed_set_vel"
+  arity 4
+
+raw_packed_swap_remove : PackedSoa2D -> Int ->{} (Int, Float, Float, Float, Float, Int)
+foreign raw_packed_swap_remove from inline "_packed_swap_remove"
+  arity 2
+  returns multi
+
+raw_packed_clear : PackedSoa2D ->{} Unit
+foreign raw_packed_clear from inline "_packed_clear"
+  arity 1
+
+raw_packed_step : PackedSoa2D -> Float -> Float -> Float -> Float -> Float ->{} (Int, Float)
+foreign raw_packed_step from inline "_packed_step_bounded"
+  arity 6
+  returns multi
+
+raw_packed_release : PackedSoa2D ->{} Unit
+foreign raw_packed_release from inline "_packed_release"
+  arity 1
+
+check_live : String -> PackedSoa2D ->{} Result BufferError Unit
+let check_live op p = if packed_is_released p then Err (BufferReleased op) else Ok ()
+
+/// Allocates a packed `ByteData` + LuaJIT `ffi` 2D entity buffer with checked `capacity`.
+new_packed_soa2d : Int ->{} Result BufferError PackedSoa2D
+let new_packed_soa2d capacity =
+  if capacity < 0 then
+    Err (NegativeCapacity capacity)
+  else if capacity > max_buffer_capacity then
+    Err (CapacityExceeded { requested = capacity; max_capacity = max_buffer_capacity })
+  else
+    Ok (raw_packed_new capacity)
+
+/// Appends an `Entity2D` into `packed`, growing the backing `ByteData` if needed.
+packed_push : PackedSoa2D -> Entity2D ->{} Result BufferError Int
+let packed_push p ent =
+  match check_live "packed_push" p with
+  | Err e -> Err e
+  | Ok () ->
+    let len = packed_length p
+    if len >= max_buffer_capacity then
+      Err (CapacityExceeded { requested = len + 1; max_capacity = max_buffer_capacity })
+    else
+      Ok (raw_packed_push p ent.id ent.x ent.y ent.vx ent.vy ent.flags)
+
+/// Reads the `Entity2D` at zero-based `index` with bounds checking prior to FFI dereference.
+packed_get : PackedSoa2D -> Int ->{} Result BufferError Entity2D
+let packed_get p index =
+  match check_live "packed_get" p with
+  | Err e -> Err e
+  | Ok () ->
+    let len = packed_length p
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      let (id, x, y, vx, vy, flags) = raw_packed_get p index
+      Ok { id = id; x = x; y = y; vx = vx; vy = vy; flags = flags }
+
+/// Updates `(x, y)` in place at checked zero-based `index`.
+packed_set_pos : PackedSoa2D -> Int -> Float -> Float ->{} Result BufferError Unit
+let packed_set_pos p index x y =
+  match check_live "packed_set_pos" p with
+  | Err e -> Err e
+  | Ok () ->
+    let len = packed_length p
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      raw_packed_set_pos p index x y
+      Ok ()
+
+/// Updates `(vx, vy)` in place at checked zero-based `index`.
+packed_set_vel : PackedSoa2D -> Int -> Float -> Float ->{} Result BufferError Unit
+let packed_set_vel p index vx vy =
+  match check_live "packed_set_vel" p with
+  | Err e -> Err e
+  | Ok () ->
+    let len = packed_length p
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      raw_packed_set_vel p index vx vy
+      Ok ()
+
+/// O(1) swap-remove at checked zero-based `index`.
+packed_swap_remove : PackedSoa2D -> Int ->{} Result BufferError Entity2D
+let packed_swap_remove p index =
+  match check_live "packed_swap_remove" p with
+  | Err e -> Err e
+  | Ok () ->
+    let len = packed_length p
+    if index < 0 || index >= len then
+      Err (IndexOutOfBounds { index = index; length = len })
+    else
+      let (id, x, y, vx, vy, flags) = raw_packed_swap_remove p index
+      Ok { id = id; x = x; y = y; vx = vx; vy = vy; flags = flags }
+
+/// Resets `length` to `0` while keeping the allocated `ByteData` backing buffer.
+packed_clear : PackedSoa2D ->{} Result BufferError Unit
+let packed_clear p =
+  match check_live "packed_clear" p with
+  | Err e -> Err e
+  | Ok () ->
+    raw_packed_clear p
+    Ok ()
+
+/// Steps all active (`flags != 0`) entities in `packed` with identical double-precision
+/// physics and boundary reflection as `Love.Buffer.soa_step_bounded`.
+packed_step_bounded : PackedSoa2D -> Float -> Bounds2D ->{} Result BufferError (Int, Float)
+let packed_step_bounded p dt bounds =
+  match check_live "packed_step_bounded" p with
+  | Err e -> Err e
+  | Ok () -> Ok (raw_packed_step p dt bounds.min_x bounds.max_x bounds.min_y bounds.max_y)
+
+/// Explicitly nulls raw FFI pointers and releases parent `ByteData` handles (idempotent).
+release_packed_soa2d : PackedSoa2D ->{} Unit
+let release_packed_soa2d p = raw_packed_release p

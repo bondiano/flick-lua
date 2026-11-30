@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check-and-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned flick-lang compiler
+        uses: actions/checkout@v4
+        with:
+          repository: bondiano/flick-lang
+          ref: a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0
+          path: .flick-lang
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Install pinned Lua hosts and tools
+        run: |
+          lua=$(nix build --no-link --print-out-paths .#lua5_1)
+          luajit=$(nix build --no-link --print-out-paths .#luajit)
+          love=$(nix build --no-link --print-out-paths .#love)
+          {
+            echo "LUA51=$lua/bin/lua"
+            echo "LUAC=$lua/bin/luac"
+            echo "LUAJIT=$luajit/bin/luajit"
+            echo "LOVE=$love/bin/love"
+          } >> "$GITHUB_ENV"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check formatting, clippy, unit tests, component reproducibility, and probes
+        run: just check
+      - name: Build flick CLI from pinned flick-lang commit
+        run: |
+          cargo build --manifest-path .flick-lang/Cargo.toml -p flick --profile e2e --bin flick
+          echo "FLICK_BIN=$PWD/.flick-lang/target/e2e/flick" >> "$GITHUB_ENV"
+          echo "FLICK_STD_PATH=$PWD/.flick-lang/packages/std" >> "$GITHUB_ENV"
+      - name: Run fixtures, LÖVE 11.5, WoW, conformance, and CLI/REPL integration suites
+        run: |
+          just lua-run "$FLICK_BIN"
+          just lua-love "$FLICK_BIN"
+          just lua-wow "$FLICK_BIN"
+          just lua-conformance "$FLICK_BIN"
+          just test-e2e "$FLICK_BIN"
+          just kernel-lua "$FLICK_BIN"

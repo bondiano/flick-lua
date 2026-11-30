@@ -1,0 +1,5 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+  <Frame name="FlickStatusTemplate" virtual="true">
+    <Size x="240" y="64"/>
+  </Frame>
+</Ui>

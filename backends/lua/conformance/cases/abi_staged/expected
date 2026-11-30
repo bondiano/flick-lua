@@ -1,0 +1,5 @@
+nil_safe=(Some "n0", Some "n1", Some "n2", true, true)
+returns=hit:5/50|E:missing:-2|6/ok|E:denied:-2|holes=(Some 5, Some false, None)|adj=2
+this=15:1:20:true
+staged=51:52:true:0|trace=s1:50,s2:51,s2:52
+host_stage=107:108:209

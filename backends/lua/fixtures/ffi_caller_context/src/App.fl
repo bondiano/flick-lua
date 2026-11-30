@@ -1,0 +1,118 @@
+module App exposing (main)
+
+type error BarrierErr = BarrierErr String
+
+foreign module inline """
+local events = {}
+local in_combat = false
+local tainted = false
+
+local function log_ev(ev)
+  events[#events + 1] = ev
+end
+
+local function host_secure_call(n)
+  log_ev("sec:" .. tostring(n) .. ":t=" .. tostring(tainted))
+  if n < 0 then
+    tainted = true
+    error("taint_barrier_triggered")
+  end
+  return n * 10
+end
+
+local function host_intrinsic_probe()
+  log_ev("intr:t=" .. tostring(tainted))
+  return not tainted
+end
+
+local function host_clear_taint()
+  tainted = false
+  log_ev("clear")
+end
+
+local function host_set_combat(flag)
+  in_combat = flag
+  log_ev("combat=" .. tostring(flag))
+end
+
+local function host_in_combat()
+  log_ev("check_combat")
+  return in_combat
+end
+
+local function host_trace()
+  return table.concat(events, ",")
+end
+"""
+
+say : String ->{} Unit
+foreign say from global "print"
+  arity 1
+
+map_err : String -> BarrierErr
+let map_err msg = BarrierErr msg
+
+// Caller-sensitive API with direct `pcall` error/taint barrier (no extra thunk).
+secure_call : Int ->{; BarrierErr} Int
+foreign secure_call from inline "host_secure_call"
+  arity 1
+  caller sensitive
+  catch map_err
+
+// Intrinsic caller-site API (no wrapper emitted; saturated calls only).
+intrinsic_clean : Unit ->{} Bool
+foreign intrinsic_clean from inline "host_intrinsic_probe"
+  arity 0
+  caller intrinsic
+
+clear_taint : Unit ->{} Unit
+foreign clear_taint from inline "host_clear_taint"
+  arity 0
+
+set_combat : Bool ->{} Unit
+foreign set_combat from inline "host_set_combat"
+  arity 1
+
+in_combat : Unit ->{} Bool
+foreign in_combat from inline "host_in_combat"
+  arity 0
+  combat runtime_check
+
+get_trace : Unit ->{} String
+foreign get_trace from inline "host_trace"
+  arity 0
+
+// Eligible pure helper: inlined in release.
+pure_scale : Int -> Int
+let pure_scale x = (x + 1) * 2
+
+// Caller-sensitive boundary: declined from inlining in release while `pure_scale` inside it is eligible.
+secure_entry : Int ->{; BarrierErr} Int
+let secure_entry x =
+  let scaled = pure_scale x
+  secure_call scaled
+
+main : Unit ->{} Unit
+let main () =
+  let ok_val =
+    try secure_entry 5 with
+    | BarrierErr _ -> -99
+  let err_msg =
+    try
+      let _ = secure_entry (-2)
+      "unexpected"
+    with
+    | BarrierErr m ->
+      clear_taint ()
+      m
+  let after_clean = intrinsic_clean ()
+  let c0 = in_combat ()
+  set_combat true
+  let c1 = in_combat ()
+  set_combat false
+  let c2 = in_combat ()
+  let trace = get_trace ()
+  say ("ok:" ++ show ok_val)
+  say ("err:" ++ err_msg ++ ":clean=" ++ show after_clean)
+  say ("combat:" ++ show c0 ++ ":" ++ show c1 ++ ":" ++ show c2)
+  say ("trace:" ++ trace)

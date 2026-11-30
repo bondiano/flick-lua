@@ -1,0 +1,367 @@
+/// Explicit dirty/invalidation flags, once-per-frame `OnUpdate` scheduling,
+/// latest-per-frame coalescing channels, and accessible-only change guards.
+///
+/// Delivery & ordering contract:
+/// - Ordinary `Wow.Events` subscriptions ALWAYS observe every host event
+///   synchronously in registration order with zero hidden loss or delay.
+/// - Visual/UI consumers that opt into `LatestPerFrame` or `Coalesced` via
+///   `FrameScheduler` / `LatestChannel` / `DirtyFlag` receive at most one flush
+///   per rendered frame, in deterministic FIFO registration order.
+/// - `FrameScheduler` attaches `Frame:SetScript("OnUpdate", ...)` ONLY while
+///   pending work exists and clears it (`nil`) immediately after flushing,
+///   ensuring zero idle `OnUpdate` CPU overhead.
+/// - Change guards (`write_text_if_changed`, `write_visible_if_changed`) compare
+///   ONLY accessible non-secret values; `Wow.Security.SecretValue` never
+///   acquires automatic equality checks.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Batch exposing (
+  DeliveryPolicy(..),
+  DirtyFlag,
+  FrameScheduler,
+  LatestChannel,
+  create_dirty_flag,
+  create_latest,
+  create_scheduler,
+  dirty_flush_count,
+  dirty_mark_count,
+  dispose_dirty_flag,
+  dispose_latest,
+  dispose_scheduler,
+  flush_dirty_now,
+  flush_latest_now,
+  flush_scheduler_now,
+  is_dirty,
+  latest_delivered_count,
+  latest_pushed_count,
+  mark_dirty,
+  push_latest,
+  scheduler_flush_count,
+  scheduler_frame_of,
+  scheduler_is_armed,
+  subscribe_coalesced_scoped,
+  write_text_if_changed,
+  write_visible_if_changed,
+)
+
+import List
+import Ref
+import Scope
+import Wow.Errors
+import Wow.Events
+import Wow.Frame
+import Wow.Security
+
+/// Explicit event/update delivery policy chosen at subscription time.
+type DeliveryPolicy =
+  /// Deliver every event synchronously with zero loss or delay.
+  | Immediate
+  /// Coalesce burst writes and deliver only the latest payload on the next frame.
+  | LatestPerFrame
+  /// Collapse repeated invalidations into a single dirty flush per frame.
+  | Coalesced
+
+type alias ScheduledTask = {
+  id : Int
+  active : Ref Bool
+  pending : Ref Bool
+  run : Unit ->{} Unit
+}
+
+/// Native `OnUpdate` frame-boundary scheduler that unhooks `OnUpdate` whenever
+/// no dirty or coalesced tasks are pending (zero idle polling cost).
+type alias FrameScheduler = {
+  frame : Wow.Frame.Frame
+  armed : Ref Bool
+  disposed : Ref Bool
+  next_id : Ref Int
+  tasks : Ref (List ScheduledTask)
+  flushes : Ref Int
+  error_log : Ref (Option String)
+}
+
+run_pending_tasks : FrameScheduler -> List ScheduledTask ->{} Unit
+let rec run_pending_tasks sched tasks =
+  match tasks with
+  | [] -> ()
+  | [t, ...rest] ->
+    let _ =
+      if Ref.get t.active && Ref.get t.pending then
+        Ref.set t.pending false
+        match Wow.Errors.guard_call (fun () -> t.run ()) with
+        | Ok () -> ()
+        | Err msg -> Ref.set sched.error_log (Some msg)
+      else
+        ()
+    run_pending_tasks sched rest
+
+has_pending_task : List ScheduledTask ->{} Bool
+let rec has_pending_task tasks =
+  match tasks with
+  | [] -> false
+  | [t, ...rest] -> if Ref.get t.active && Ref.get t.pending then true else has_pending_task rest
+
+compact_tasks : List ScheduledTask ->{} List ScheduledTask
+let rec compact_tasks tasks =
+  match tasks with
+  | [] -> []
+  | [t, ...rest] ->
+    let tail = compact_tasks rest
+    if Ref.get t.active then [t] ++ tail else tail
+
+arm_scheduler : FrameScheduler ->{} Unit
+let arm_scheduler sched =
+  if not (Ref.get sched.disposed) && not (Ref.get sched.armed) then
+    Ref.set sched.armed true
+    Wow.Frame.set_on_update sched.frame (fun _ _ -> flush_scheduler_now sched)
+  else
+    ()
+
+/// Executes all currently pending tasks in deterministic FIFO registration order
+/// and disarms `OnUpdate` immediately if no new tasks were queued during flush.
+flush_scheduler_now : FrameScheduler ->{} Unit
+let flush_scheduler_now sched =
+  if Ref.get sched.disposed then
+    ()
+  else
+    let snapshot = Ref.get sched.tasks
+    Ref.update sched.flushes (fun n -> n + 1)
+    run_pending_tasks sched snapshot
+    let remaining = compact_tasks (Ref.get sched.tasks)
+    Ref.set sched.tasks remaining
+    if not (has_pending_task remaining) then
+      Ref.set sched.armed false
+      Wow.Frame.clear_on_update sched.frame
+    else
+      ()
+
+/// Creates a `FrameScheduler` backed by one hidden WoW `Frame` (idle by default).
+create_scheduler : Unit ->{} FrameScheduler
+let create_scheduler () =
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  {
+    frame = frame
+    armed = Ref.make false
+    disposed = Ref.make false
+    next_id = Ref.make 0
+    tasks = Ref.make []
+    flushes = Ref.make 0
+    error_log = Ref.make None
+  }
+
+/// Underlying `Frame` owned by `sched` (useful for tests/simulators).
+scheduler_frame_of : FrameScheduler -> Wow.Frame.Frame
+let scheduler_frame_of sched = sched.frame
+
+/// Returns `true` while `OnUpdate` is armed for a pending frame flush.
+scheduler_is_armed : FrameScheduler ->{} Bool
+let scheduler_is_armed sched = Ref.get sched.armed
+
+/// Total frame flushes executed by `sched`.
+scheduler_flush_count : FrameScheduler ->{} Int
+let scheduler_flush_count sched = Ref.get sched.flushes
+
+/// Disposes `sched`, deactivating all tasks and clearing `OnUpdate`.
+dispose_scheduler : FrameScheduler ->{} Unit
+let dispose_scheduler sched =
+  Ref.set sched.disposed true
+  Ref.set sched.armed false
+  Ref.set sched.tasks []
+  Wow.Frame.clear_on_update sched.frame
+
+register_task : FrameScheduler -> (Unit ->{} Unit) ->{} ScheduledTask
+let register_task sched run =
+  let id = Ref.get sched.next_id + 1
+  Ref.set sched.next_id id
+  let t = {
+    id = id
+    active = Ref.make true
+    pending = Ref.make false
+    run = run
+  }
+  Ref.update sched.tasks (fun xs -> List.append xs [t])
+  t
+
+/// Explicit dirty/invalidation flag coalescing N marks per frame into 1 flush.
+type alias DirtyFlag = {
+  sched : FrameScheduler
+  entry : ScheduledTask
+  dirty : Ref Bool
+  marks : Ref Int
+  flushes : Ref Int
+  on_flush : Unit ->{} Unit
+}
+
+/// Creates a dirty flag registered on `sched`.
+create_dirty_flag : FrameScheduler -> (Unit ->{} Unit) ->{} DirtyFlag
+let create_dirty_flag sched on_flush =
+  let dirty = Ref.make false
+  let marks = Ref.make 0
+  let flushes = Ref.make 0
+  let entry =
+    register_task sched (fun () ->
+      if Ref.get dirty then
+        Ref.set dirty false
+        Ref.update flushes (fun n -> n + 1)
+        on_flush ()
+      else
+        ()
+    )
+  {
+    sched = sched
+    entry = entry
+    dirty = dirty
+    marks = marks
+    flushes = flushes
+    on_flush = on_flush
+  }
+
+/// Marks `flag` dirty and arms `sched` once until the next frame flush.
+mark_dirty : DirtyFlag ->{} Unit
+let mark_dirty flag =
+  if Ref.get flag.entry.active then
+    Ref.update flag.marks (fun n -> n + 1)
+    if not (Ref.get flag.dirty) then
+      Ref.set flag.dirty true
+      Ref.set flag.entry.pending true
+      arm_scheduler flag.sched
+    else
+      ()
+  else
+    ()
+
+is_dirty : DirtyFlag ->{} Bool
+let is_dirty flag = Ref.get flag.dirty
+
+dirty_mark_count : DirtyFlag ->{} Int
+let dirty_mark_count flag = Ref.get flag.marks
+
+dirty_flush_count : DirtyFlag ->{} Int
+let dirty_flush_count flag = Ref.get flag.flushes
+
+/// Flushes `flag` immediately if currently dirty.
+flush_dirty_now : DirtyFlag ->{} Unit
+let flush_dirty_now flag =
+  if Ref.get flag.dirty then
+    Ref.set flag.dirty false
+    Ref.set flag.entry.pending false
+    Ref.update flag.flushes (fun n -> n + 1)
+    flag.on_flush ()
+  else
+    ()
+
+dispose_dirty_flag : DirtyFlag ->{} Unit
+let dispose_dirty_flag flag =
+  Ref.set flag.entry.active false
+  Ref.set flag.entry.pending false
+  Ref.set flag.dirty false
+
+/// Explicit latest-per-frame payload channel: retains the latest immutable
+/// payload pushed during a burst and delivers it once on the next frame flush.
+type alias LatestChannel a = {
+  sched : FrameScheduler
+  entry : ScheduledTask
+  pending_value : Ref (Option a)
+  pushed : Ref Int
+  delivered : Ref Int
+  consumer : a ->{} Unit
+}
+
+/// Creates a latest-per-frame coalescing channel on `sched`.
+create_latest : FrameScheduler -> (a ->{} Unit) ->{} LatestChannel a
+let create_latest sched consumer =
+  let pending_value : Ref (Option a) = Ref.make None
+  let pushed = Ref.make 0
+  let delivered = Ref.make 0
+  let entry =
+    register_task sched (fun () ->
+      match Ref.get pending_value with
+      | Some payload ->
+        Ref.set pending_value None
+        Ref.update delivered (fun n -> n + 1)
+        consumer payload
+      | None -> ()
+    )
+  {
+    sched = sched
+    entry = entry
+    pending_value = pending_value
+    pushed = pushed
+    delivered = delivered
+    consumer = consumer
+  }
+
+/// Pushes a payload; overwrites any undelivered pending payload for the current
+/// frame without mutating previously delivered retained payloads.
+push_latest : LatestChannel a -> a ->{} Unit
+let push_latest ch value =
+  if Ref.get ch.entry.active then
+    Ref.update ch.pushed (fun n -> n + 1)
+    Ref.set ch.pending_value (Some value)
+    Ref.set ch.entry.pending true
+    arm_scheduler ch.sched
+  else
+    ()
+
+/// Delivers the currently buffered latest payload immediately, if any.
+flush_latest_now : LatestChannel a ->{} Unit
+let flush_latest_now ch =
+  match Ref.get ch.pending_value with
+  | Some payload ->
+    Ref.set ch.pending_value None
+    Ref.set ch.entry.pending false
+    Ref.update ch.delivered (fun n -> n + 1)
+    ch.consumer payload
+  | None -> ()
+
+latest_pushed_count : LatestChannel a ->{} Int
+let latest_pushed_count ch = Ref.get ch.pushed
+
+latest_delivered_count : LatestChannel a ->{} Int
+let latest_delivered_count ch = Ref.get ch.delivered
+
+dispose_latest : LatestChannel a ->{} Unit
+let dispose_latest ch =
+  Ref.set ch.entry.active false
+  Ref.set ch.entry.pending false
+  Ref.set ch.pending_value None
+
+/// Explicit opt-in coalesced visual subscription on `bus` bound to `Scope`:
+/// ordinary `Wow.Events.subscribe` listeners on the same `bus` still observe
+/// EVERY event synchronously, while this subscription delivers only the latest
+/// `(event, a1, a2)` per frame via `sched`.
+subscribe_coalesced_scoped :
+  Wow.Events.EventBus ->
+  FrameScheduler ->
+  String ->
+  ((String, Option String, Option String) ->{} Unit) ->{Scope s}
+  LatestChannel (String, Option String, Option String)
+let subscribe_coalesced_scoped bus sched event on_frame =
+  let ch = create_latest sched on_frame
+  let _ = Wow.Events.subscribe_scoped bus event (fun ev a1 a2 -> push_latest ch (ev, a1, a2))
+  Scope.defer (fun _ -> dispose_latest ch)
+  ch
+
+/// Accessible-only change guard for `FontString:SetText`: compares plain
+/// non-secret `String` state and skips redundant widget writes. Returns `true`
+/// when a host `SetText` write was performed.
+/// Never accepts `Wow.Security.SecretValue` (secrets have no automatic equality).
+write_text_if_changed : Wow.Frame.FontString -> Ref (Option String) -> String ->{} Bool
+let write_text_if_changed fs cache next_text =
+  match Ref.get cache with
+  | Some prev when prev == next_text -> false
+  | _ ->
+    Ref.set cache (Some next_text)
+    Wow.Frame.set_text fs next_text
+    true
+
+/// Accessible-only change guard for combat-safe frame visibility updates.
+/// Returns `true` when a host `Show`/`Hide` write was performed.
+write_visible_if_changed :
+  Wow.Frame.Frame -> Ref (Option Bool) -> Bool ->{; Wow.Security.CombatLockdownError} Bool
+let write_visible_if_changed frame cache visible =
+  match Ref.get cache with
+  | Some prev when prev == visible -> false
+  | _ ->
+    if visible then Wow.Frame.show_safe frame else Wow.Frame.hide_safe frame
+    Ref.set cache (Some visible)
+    true

@@ -1,0 +1,33 @@
+// Benchmark W1: zero-temporary-allocation hot numeric & dispatch kernel (#840).
+// Single-argument tail-recursive kernel packing (remaining_steps:u16, state:u16)
+// into one 32-bit Int so Flick emits a tight tail-recursive loop with ZERO
+// temporary tables and ZERO closures across all iterations.
+module App exposing (bench_numeric, main)
+
+step_zero : Int -> Int
+let rec step_zero packed =
+  let rem = Int.shift_right_unsigned packed 16
+  let h = Int.bit_and packed 65535
+  if rem <= 0 then
+    h
+  else
+    let lane = rem % 4
+    let mixed =
+      if lane == 0 then
+        h * 251 + rem
+      else if lane == 1 then
+        h * 173 + 19
+      else if lane == 2 then
+        Int.bit_xor (h * 31) rem
+      else
+        h + rem * 7
+    let next_h = Int.bit_and mixed 65535
+    let next_packed = Int.bit_or (Int.shift_left (rem - 1) 16) next_h
+    step_zero next_packed
+
+@export "bench_numeric"
+bench_numeric : Int -> Int
+let bench_numeric packed = step_zero packed
+
+main : Unit
+let main = ()

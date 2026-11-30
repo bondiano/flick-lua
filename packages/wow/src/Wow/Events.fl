@@ -1,0 +1,381 @@
+/// Scoped, reentrancy-safe WoW event subscription bus.
+///
+/// Manages a single `Frame` and `OnEvent` dispatcher, reference-counting WoW
+/// `RegisterEvent` / `UnregisterEvent` calls so repeated feature toggles and
+/// scope lifetimes produce zero duplicate callbacks and zero leaked listeners,
+/// and reentrant subscribe/unsubscribe calls preserve exact state.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Events exposing (
+  EventBus,
+  Subscription,
+  UnitEventBus,
+  UnitSubscription,
+  active_event_count,
+  active_listener_count,
+  active_unit_event_count,
+  active_unit_listener_count,
+  create_bus,
+  create_unit_bus,
+  dispose_bus,
+  dispose_unit_bus,
+  frame_of,
+  last_error,
+  subscribe,
+  subscribe_scoped,
+  subscribe_unit,
+  subscribe_unit_scoped,
+  unit_callback_api,
+  unit_frame_of,
+  unsubscribe,
+  unsubscribe_unit,
+)
+
+import List
+import Ref
+import Scope
+import Wow.Errors
+import Wow.Frame
+
+type alias ListenerEntry = {
+  id : Int
+  event : String
+  active : Ref Bool
+  callback : String -> Option String -> Option String ->{} Unit
+}
+
+/// Owned WoW event bus backed by one hidden `Frame`.
+type alias EventBus = {
+  frame : Wow.Frame.Frame
+  next_id : Ref Int
+  listeners : Ref (List ListenerEntry)
+  dispatch_depth : Ref Int
+  error_log : Ref (Option String)
+}
+
+/// Handle for one registered event listener with idempotent `unsubscribe`.
+type alias Subscription = {
+  bus : EventBus
+  entry : ListenerEntry
+}
+
+count_active_for : String -> List ListenerEntry ->{} Int
+let rec count_active_for event entries =
+  match entries with
+  | [] -> 0
+  | [item, ...rest] ->
+    let rest_count = count_active_for event rest
+    if item.event == event && Ref.get item.active then rest_count + 1 else rest_count
+
+count_active_all : List ListenerEntry ->{} Int
+let rec count_active_all entries =
+  match entries with
+  | [] -> 0
+  | [item, ...rest] ->
+    let rest_count = count_active_all rest
+    if Ref.get item.active then rest_count + 1 else rest_count
+
+compact_entries : List ListenerEntry ->{} List ListenerEntry
+let rec compact_entries entries =
+  match entries with
+  | [] -> []
+  | [item, ...rest] ->
+    let tail = compact_entries rest
+    if Ref.get item.active then [item] ++ tail else tail
+
+dispatch_snapshot :
+  EventBus -> String -> Option String -> Option String -> List ListenerEntry ->{} Unit
+let rec dispatch_snapshot bus event a1 a2 entries =
+  match entries with
+  | [] -> ()
+  | [item, ...rest] ->
+    let _ =
+      if item.event == event && Ref.get item.active then
+        match Wow.Errors.guard_call (fun () -> item.callback event a1 a2) with
+        | Ok () -> ()
+        | Err msg -> Ref.set bus.error_log (Some msg)
+      else
+        ()
+    dispatch_snapshot bus event a1 a2 rest
+
+/// Creates an event bus with a dedicated hidden WoW `Frame`.
+create_bus : Unit ->{} EventBus
+let create_bus () =
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let bus = {
+    frame = frame
+    next_id = Ref.make 0
+    listeners = Ref.make []
+    dispatch_depth = Ref.make 0
+    error_log = Ref.make None
+  }
+  Wow.Frame.set_on_event frame (fun _ event a1 a2 ->
+    let depth = Ref.get bus.dispatch_depth
+    Ref.set bus.dispatch_depth (depth + 1)
+    let snapshot = Ref.get bus.listeners
+    dispatch_snapshot bus event a1 a2 snapshot
+    let next_depth = Ref.get bus.dispatch_depth - 1
+    Ref.set bus.dispatch_depth next_depth
+    if next_depth == 0 then Ref.set bus.listeners (compact_entries (Ref.get bus.listeners)) else ()
+  )
+  bus
+
+/// Underlying WoW `Frame` owned by `bus` (useful for tests/harnesses).
+frame_of : EventBus -> Wow.Frame.Frame
+let frame_of bus = bus.frame
+
+/// Last source-mapped error captured during event dispatch, if any.
+last_error : EventBus ->{} Option String
+let last_error bus = Ref.get bus.error_log
+
+/// Total number of active listeners across all events.
+active_listener_count : EventBus ->{} Int
+let active_listener_count bus = count_active_all (Ref.get bus.listeners)
+
+/// Number of active listeners currently registered for `event`.
+active_event_count : EventBus -> String ->{} Int
+let active_event_count bus event = count_active_for event (Ref.get bus.listeners)
+
+/// Subscribes `callback` to WoW `event`. Calls `Frame:RegisterEvent` only on
+/// the `0 -> 1` active transition so duplicate subscriptions never accumulate.
+subscribe :
+  EventBus -> String -> (String -> Option String -> Option String ->{} Unit) ->{} Subscription
+let subscribe bus event callback =
+  let prev = count_active_for event (Ref.get bus.listeners)
+  let id = Ref.get bus.next_id + 1
+  Ref.set bus.next_id id
+  let entry = {
+    id = id
+    event = event
+    active = Ref.make true
+    callback = callback
+  }
+  Ref.update bus.listeners (fun xs -> List.append xs [entry])
+  let _ = if prev == 0 then Wow.Frame.register_event bus.frame event else true
+  let sub = { bus = bus; entry = entry }
+  sub
+
+/// Idempotently unsubscribes `sub`. Calls `Frame:UnregisterEvent` immediately
+/// when the last active listener for that event is removed, while deferring
+/// list compaction if invoked reentrantly inside an active dispatch.
+unsubscribe : Subscription ->{} Unit
+let unsubscribe sub =
+  if Ref.get sub.entry.active then
+    Ref.set sub.entry.active false
+    let remaining = count_active_for sub.entry.event (Ref.get sub.bus.listeners)
+    let _ =
+      if remaining == 0 then Wow.Frame.unregister_event sub.bus.frame sub.entry.event else true
+    if Ref.get sub.bus.dispatch_depth == 0 then
+      Ref.set sub.bus.listeners (compact_entries (Ref.get sub.bus.listeners))
+    else
+      ()
+  else
+    ()
+
+/// Subscribes `callback` to `event` and binds cleanup to the enclosing `Scope`.
+subscribe_scoped :
+  EventBus ->
+  String ->
+  (String -> Option String -> Option String ->{} Unit) ->{Scope s}
+  Subscription
+let subscribe_scoped bus event callback =
+  let sub = subscribe bus event callback
+  Scope.defer (fun _ -> unsubscribe sub)
+  sub
+
+/// Disposes all listeners and clears the bus frame's `OnEvent` handler.
+dispose_bus : EventBus ->{} Unit
+let dispose_bus bus =
+  deactivate : List ListenerEntry ->{} Unit
+  let rec deactivate xs =
+    match xs with
+    | [] -> ()
+    | [item, ...rest] ->
+      Ref.set item.active false
+      deactivate rest
+  deactivate (Ref.get bus.listeners)
+  Ref.set bus.listeners []
+  Wow.Frame.unregister_all_events bus.frame
+  Wow.Frame.clear_on_event bus.frame
+
+type alias UnitListener = {
+  id : Int
+  event : String
+  unit : String
+  active : Ref Bool
+  callback : String -> String -> Option String ->{} Unit
+}
+
+/// Unit-filtered WoW event bus backed by one hidden `Frame` using native
+/// `Frame:RegisterUnitEvent` when available on the pinned profile.
+type alias UnitEventBus = {
+  frame : Wow.Frame.Frame
+  native_unit_api : Bool
+  next_id : Ref Int
+  listeners : Ref (List UnitListener)
+  dispatch_depth : Ref Int
+  error_log : Ref (Option String)
+}
+
+/// Handle for one unit-filtered event listener with idempotent `unsubscribe_unit`.
+type alias UnitSubscription = {
+  bus : UnitEventBus
+  entry : UnitListener
+}
+
+count_unit_event : String -> String -> List UnitListener ->{} Int
+let rec count_unit_event event unit entries =
+  match entries with
+  | [] -> 0
+  | [item, ...rest] ->
+    let tail = count_unit_event event unit rest
+    if item.event == event && item.unit == unit && Ref.get item.active then tail + 1 else tail
+
+count_unit_event_any : String -> List UnitListener ->{} Int
+let rec count_unit_event_any event entries =
+  match entries with
+  | [] -> 0
+  | [item, ...rest] ->
+    let tail = count_unit_event_any event rest
+    if item.event == event && Ref.get item.active then tail + 1 else tail
+
+count_unit_all : List UnitListener ->{} Int
+let rec count_unit_all entries =
+  match entries with
+  | [] -> 0
+  | [item, ...rest] ->
+    let tail = count_unit_all rest
+    if Ref.get item.active then tail + 1 else tail
+
+compact_unit_entries : List UnitListener ->{} List UnitListener
+let rec compact_unit_entries entries =
+  match entries with
+  | [] -> []
+  | [item, ...rest] ->
+    let tail = compact_unit_entries rest
+    if Ref.get item.active then [item] ++ tail else tail
+
+dispatch_unit_snapshot :
+  UnitEventBus -> String -> Option String -> Option String -> List UnitListener ->{} Unit
+let rec dispatch_unit_snapshot bus event unit_opt a2 entries =
+  match entries with
+  | [] -> ()
+  | [item, ...rest] ->
+    let _ =
+      match unit_opt with
+      | Some u when item.event == event && item.unit == u && Ref.get item.active ->
+        match Wow.Errors.guard_call (fun () -> item.callback event u a2) with
+        | Ok () -> ()
+        | Err msg -> Ref.set bus.error_log (Some msg)
+      | _ -> ()
+    dispatch_unit_snapshot bus event unit_opt a2 rest
+
+/// Creates a unit-filtered event bus selecting `Frame:RegisterUnitEvent` on
+/// supported WoW profiles (`wow-retail` 12.1.5 & `wow-forever` 1.60.1).
+create_unit_bus : Unit ->{} UnitEventBus
+let create_unit_bus () =
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let native_unit_api = Wow.Frame.supports_unit_events frame
+  let bus = {
+    frame = frame
+    native_unit_api = native_unit_api
+    next_id = Ref.make 0
+    listeners = Ref.make []
+    dispatch_depth = Ref.make 0
+    error_log = Ref.make None
+  }
+  Wow.Frame.set_on_event frame (fun _ event a1 a2 ->
+    let depth = Ref.get bus.dispatch_depth
+    Ref.set bus.dispatch_depth (depth + 1)
+    let snapshot = Ref.get bus.listeners
+    dispatch_unit_snapshot bus event a1 a2 snapshot
+    let next_depth = Ref.get bus.dispatch_depth - 1
+    Ref.set bus.dispatch_depth next_depth
+    if next_depth == 0 then
+      Ref.set bus.listeners (compact_unit_entries (Ref.get bus.listeners))
+    else
+      ()
+  )
+  bus
+
+/// Reports which host callback API `bus` selected for unit events.
+unit_callback_api : UnitEventBus -> String
+let unit_callback_api bus =
+  if bus.native_unit_api then "Frame:RegisterUnitEvent+OnEvent" else "Frame:RegisterEvent+Filter"
+
+/// Underlying WoW `Frame` owned by `bus`.
+unit_frame_of : UnitEventBus -> Wow.Frame.Frame
+let unit_frame_of bus = bus.frame
+
+/// Total active listeners across all `(event, unit)` pairs on `bus`.
+active_unit_listener_count : UnitEventBus ->{} Int
+let active_unit_listener_count bus = count_unit_all (Ref.get bus.listeners)
+
+/// Active listeners currently registered for `(event, unit)`.
+active_unit_event_count : UnitEventBus -> String -> String ->{} Int
+let active_unit_event_count bus event unit = count_unit_event event unit (Ref.get bus.listeners)
+
+/// Subscribes `callback` to `(event, unit)` registering once per transition.
+/// Preserves exact registration order and observes every matching event.
+subscribe_unit :
+  UnitEventBus ->
+  String ->
+  String ->
+  (String -> String -> Option String ->{} Unit) ->{}
+  UnitSubscription
+let subscribe_unit bus event unit callback =
+  let prev = count_unit_event event unit (Ref.get bus.listeners)
+  let id = Ref.get bus.next_id + 1
+  Ref.set bus.next_id id
+  let entry = {
+    id = id
+    event = event
+    unit = unit
+    active = Ref.make true
+    callback = callback
+  }
+  Ref.update bus.listeners (fun xs -> List.append xs [entry])
+  let _ = if prev == 0 then Wow.Frame.register_unit_event bus.frame event unit None else true
+  let sub = { bus = bus; entry = entry }
+  sub
+
+/// Idempotently removes `sub` and unregisters `event` when the last listener leaves.
+unsubscribe_unit : UnitSubscription ->{} Unit
+let unsubscribe_unit sub =
+  if Ref.get sub.entry.active then
+    Ref.set sub.entry.active false
+    let remaining = count_unit_event_any sub.entry.event (Ref.get sub.bus.listeners)
+    let _ =
+      if remaining == 0 then Wow.Frame.unregister_event sub.bus.frame sub.entry.event else true
+    if Ref.get sub.bus.dispatch_depth == 0 then
+      Ref.set sub.bus.listeners (compact_unit_entries (Ref.get sub.bus.listeners))
+    else
+      ()
+  else
+    ()
+
+/// Subscribes `callback` to `(event, unit)` and unsubscribes on `Scope` exit.
+subscribe_unit_scoped :
+  UnitEventBus ->
+  String ->
+  String ->
+  (String -> String -> Option String ->{} Unit) ->{Scope s}
+  UnitSubscription
+let subscribe_unit_scoped bus event unit callback =
+  let sub = subscribe_unit bus event unit callback
+  Scope.defer (fun _ -> unsubscribe_unit sub)
+  sub
+
+/// Disposes all unit-event listeners and clears the bus frame's `OnEvent` script.
+dispose_unit_bus : UnitEventBus ->{} Unit
+let dispose_unit_bus bus =
+  deactivate : List UnitListener ->{} Unit
+  let rec deactivate xs =
+    match xs with
+    | [] -> ()
+    | [item, ...rest] ->
+      Ref.set item.active false
+      deactivate rest
+  deactivate (Ref.get bus.listeners)
+  Ref.set bus.listeners []
+  Wow.Frame.unregister_all_events bus.frame
+  Wow.Frame.clear_on_event bus.frame

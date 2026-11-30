@@ -1,0 +1,90 @@
+/// Reviewed LÖVE 11.5 `love.filesystem` bindings.
+///
+/// LÖVE's virtual filesystem (PhysFS) enforces case-sensitive paths inside
+/// `.love` archives and restricts writes to the game's configured save
+/// directory (`t.identity` in `conf.lua`).
+@when "lua && love"
+module Love.Filesystem exposing (
+  read,
+  write,
+  append,
+  exists,
+  get_directory_items,
+  create_directory,
+  remove,
+  get_identity,
+  set_identity,
+  get_save_directory,
+  get_source,
+  is_fused,
+)
+
+foreign module inline """
+local function _love_fs_exists(path)
+  return love.filesystem.getInfo(path) ~= nil
+end
+"""
+
+/// Reads the full contents and byte size of `path` from the game source or save
+/// directory. Uses LÖVE's correlated `(contents, size) | (nil, err)` return.
+read : String ->{} Result String (String, Int)
+foreign read from global "love.filesystem.read"
+  arity 1
+  returns nil_err
+
+/// Writes `data` to `path` inside the game's save directory.
+write : String -> String ->{} Result String Unit
+foreign write from global "love.filesystem.write"
+  arity 2
+  returns ok_err
+
+/// Appends `data` to `path` inside the game's save directory.
+append : String -> String ->{} Result String Unit
+foreign append from global "love.filesystem.append"
+  arity 2
+  returns ok_err
+
+/// Whether `path` exists in the mounted game source or save directory (case-sensitive in `.love`).
+exists : String ->{} Bool
+foreign exists from inline "_love_fs_exists"
+  arity 1
+
+/// Lists entries inside directory `dir` of the mounted game filesystem.
+get_directory_items : String ->{} List String
+foreign get_directory_items from global "love.filesystem.getDirectoryItems"
+  arity 1
+
+/// Creates a directory inside the game's save directory.
+create_directory : String ->{} Bool
+foreign create_directory from global "love.filesystem.createDirectory"
+  arity 1
+
+/// Removes a file or empty directory from the game's save directory.
+remove : String ->{} Bool
+foreign remove from global "love.filesystem.remove"
+  arity 1
+
+/// Current save-directory identity (configured early in `conf.lua`).
+get_identity : Unit ->{} String
+foreign get_identity from global "love.filesystem.getIdentity"
+  arity 0
+
+/// Updates the save-directory identity at runtime.
+set_identity : String ->{} Unit
+foreign set_identity from global "love.filesystem.setIdentity"
+  arity 1
+
+/// Absolute path to the game's save directory.
+get_save_directory : Unit ->{} String
+foreign get_save_directory from global "love.filesystem.getSaveDirectory"
+  arity 0
+
+/// Path to the directory or `.love` archive the game was launched from.
+get_source : Unit ->{} String
+foreign get_source from global "love.filesystem.getSource"
+  arity 0
+
+/// Whether the game is running in LÖVE fused executable mode.
+is_fused : Unit ->{} Bool
+foreign is_fused from global "love.filesystem.isFused"
+  arity 0

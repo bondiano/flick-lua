@@ -1,0 +1,355 @@
+/// Entry module for Flick LÖVE Arcade (`examples/love-arcade`).
+///
+/// Interactive controls:
+/// - `Return` / `Space`: start from Title or replay from Victory
+/// - Arrow keys / `WASD`: move player to collect stars
+/// - `P`: toggle pause
+/// - `R`: restart scene (tears down & rebuilds scene resources/listeners cleanly)
+/// - `Escape`: request quit
+///
+/// Headless acceptance flags (passed as LÖVE game args):
+/// - `--smoke`: runs full deterministic title -> play -> collect+audio -> pause ->
+///   resize -> 3x scene restart -> quit veto -> accepted quit acceptance sequence
+/// - `--smoke-joff`: disables LuaJIT (`jit.off()`) before running `--smoke`
+/// - `--error-init` / `--error-update` / `--error-draw`: triggers deliberate
+///   source-mapped errors in `love.load`, `love.update`, or `love.draw`
+@when "lua && love"
+module Arcade.Main exposing (main)
+
+import Arcade.Audio as ArcadeAudio exposing (ChimeBank, SceneAudio)
+import Arcade.Physics as ArcadePhysics exposing (ScenePhysics)
+import Arcade.Render as Render exposing (Atlas)
+import Arcade.State as State exposing (GameState)
+import List
+import Love
+import Love.App as App exposing (AppContext)
+import Love.Event as Event
+import Love.Filesystem as Filesystem
+import Love.Graphics as Graphics
+import Love.Input as Input
+import Love.Resource as Resource
+import Ref
+import String
+
+say : String ->{} Unit
+foreign say from global "print"
+  arity 1
+
+raise_lua_error : String ->{} Unit
+foreign raise_lua_error from global "error"
+  arity 1
+
+has_arg : String -> List String -> Bool
+let has_arg needle args = List.any (fun a -> a == needle) args
+
+join_csv : List String -> String
+let join_csv items =
+  let step acc s = if acc == "" then s else acc ++ "," ++ s
+  List.fold_left step "" items
+
+/// Deliberate init-phase error mapped to this `.fl` line.
+trigger_init_error : Unit ->{} Unit
+let trigger_init_error () = raise_lua_error "deliberate_init_error"
+
+/// Deliberate update-phase error mapped to this `.fl` line.
+trigger_update_error : Unit ->{} Unit
+let trigger_update_error () = raise_lua_error "deliberate_update_error"
+
+/// Deliberate draw-phase error mapped to this `.fl` line.
+trigger_draw_error : Unit ->{} Unit
+let trigger_draw_error () = raise_lua_error "deliberate_draw_error"
+
+type alias SceneHandles = {
+  audio : SceneAudio
+  physics : ScenePhysics
+}
+
+type alias Runtime = {
+  state : Ref GameState
+  atlas : Ref (Option Atlas)
+  chime : Ref (Option ChimeBank)
+  scene : Ref (Option SceneHandles)
+  releases : Ref (List String)
+  smoke_mode : Ref Bool
+  smoke_step : Ref Int
+  error_mode : Ref String
+  veto_first_quit : Ref Bool
+  quit_attempts : Ref Int
+}
+
+record_release : Runtime -> String ->{} Unit
+let record_release rt label = Ref.update rt.releases (fun xs -> [label] ++ xs)
+
+mount_scene : Runtime -> AppContext ->{} SceneHandles
+let mount_scene rt ctx =
+  let spool = App.restart_scene ctx
+  let bank =
+    match Ref.get rt.chime with
+    | Some b -> b
+    | None -> ArcadeAudio.create_root_bank (App.root_pool ctx) (record_release rt)
+  let scene_audio = ArcadeAudio.create_scene_audio bank spool (record_release rt)
+  let scene_phys = ArcadePhysics.create_scene_physics spool (record_release rt)
+  App.register_listener ctx spool (fun _ -> ())
+  let handles = { audio = scene_audio; physics = scene_phys }
+  Ref.set rt.scene (Some handles)
+  handles
+
+read_input_axes : Unit ->{} (Float, Float)
+let read_input_axes () =
+  let left = if Input.key_is_down "left" || Input.key_is_down "a" then -1.0 else 0.0
+  let right = if Input.key_is_down "right" || Input.key_is_down "d" then 1.0 else 0.0
+  let up = if Input.key_is_down "up" || Input.key_is_down "w" then -1.0 else 0.0
+  let down = if Input.key_is_down "down" || Input.key_is_down "s" then 1.0 else 0.0
+  (left + right, up + down)
+
+last_order_csv : Runtime ->{} String
+let last_order_csv rt =
+  match Ref.get rt.atlas with
+  | Some a -> join_csv (Render.last_draw_order a)
+  | None -> ""
+
+chime_status : Runtime ->{} (Int, Bool)
+let chime_status rt =
+  match Ref.get rt.chime with
+  | Some b -> (ArcadeAudio.shared_sound_refcount b, ArcadeAudio.shared_sound_released b)
+  | None -> (0, true)
+
+smoke_pause_and_resize : Runtime ->{} Unit
+let smoke_pause_and_resize rt =
+  let order = last_order_csv rt
+  Ref.update rt.state State.toggle_pause
+  let before_x = (Ref.get rt.state).player_x
+  let (still_paused, _) = State.step_game 1.0 0.0 0.25 (Ref.get rt.state)
+  Ref.set rt.state still_paused
+  let moved_while_paused = still_paused.player_x != before_x
+  Ref.update rt.state (State.apply_resize 1024 768)
+  let resized = Ref.get rt.state
+  Ref.update rt.state State.toggle_pause
+  say
+    ("smoke_pause_resize:draw="
+      ++ order
+      ++ ":moved_paused="
+      ++ show moved_while_paused
+      ++ ":size="
+      ++ show resized.width
+      ++ "x"
+      ++ show resized.height
+      ++ ":resizes="
+      ++ show resized.resize_count
+      ++ ":resumed="
+      ++ State.screen_name (Ref.get rt.state).screen)
+
+smoke_restarts : Runtime -> AppContext ->{} Unit
+let smoke_restarts rt ctx =
+  let _ = mount_scene rt ctx
+  Ref.update rt.state State.restart_stage
+  let _ = mount_scene rt ctx
+  Ref.update rt.state State.restart_stage
+  let _ = mount_scene rt ctx
+  Ref.update rt.state State.restart_stage
+  let (refs, released) = chime_status rt
+  say
+    ("smoke_restart:restarts="
+      ++ show (Ref.get rt.state).restarts
+      ++ ":scene_pool="
+      ++ show (Resource.pool_count (App.scene_pool ctx))
+      ++ ":listeners="
+      ++ show (App.listener_count ctx)
+      ++ ":shared_refs="
+      ++ show refs
+      ++ ":shared_released="
+      ++ show released)
+  Event.quit ()
+
+smoke_verify_veto : Runtime -> AppContext ->{} Unit
+let smoke_verify_veto rt ctx =
+  let (refs, released) = chime_status rt
+  let atlas_released =
+    match Ref.get rt.atlas with
+    | Some a -> Resource.is_released a.cpu_data
+    | None -> true
+  say
+    ("smoke_after_veto:quits="
+      ++ show (Ref.get rt.quit_attempts)
+      ++ ":root_closed="
+      ++ show (Resource.pool_is_closed (App.root_pool ctx))
+      ++ ":shared_refs="
+      ++ show refs
+      ++ ":shared_released="
+      ++ show released
+      ++ ":atlas_released="
+      ++ show atlas_released)
+  Event.quit ()
+
+step_smoke_frame : Runtime -> AppContext ->{} Unit
+let step_smoke_frame rt ctx =
+  let step = Ref.get rt.smoke_step
+  Ref.set rt.smoke_step (step + 1)
+  if step == 0 then
+    // Allow Frame 0's `love.draw` to render the initial Title screen first.
+    ()
+  else if step == 1 then
+    say
+      ("smoke_title:screen="
+        ++ State.screen_name (Ref.get rt.state).screen
+        ++ ":draw="
+        ++ last_order_csv rt)
+    Ref.update rt.state State.start_play
+  else if step == 2 then
+    let (next, gained) = State.step_game 1.0 0.0 0.25 (Ref.get rt.state)
+    Ref.set rt.state next
+    let audio_active =
+      match Ref.get rt.scene with
+      | Some sh -> if gained > 0 then ArcadeAudio.trigger_pickup sh.audio else false
+      | None -> false
+    say
+      ("smoke_play:screen="
+        ++ State.screen_name next.screen
+        ++ ":score="
+        ++ show next.score
+        ++ ":gained="
+        ++ show gained
+        ++ ":audio="
+        ++ show audio_active)
+  else if step == 3 then
+    smoke_pause_and_resize rt
+  else if step == 4 then
+    smoke_restarts rt ctx
+  else if step == 5 then
+    smoke_verify_veto rt ctx
+
+parse_cli_flags : Runtime -> List String ->{} Unit
+let parse_cli_flags rt args =
+  if has_arg "--smoke-joff" args then App.set_jit_enabled false
+  if has_arg "--smoke" args || has_arg "--smoke-joff" args then
+    Ref.set rt.smoke_mode true
+    Ref.set rt.veto_first_quit true
+  if has_arg "--error-init" args then
+    Ref.set rt.error_mode "init"
+    trigger_init_error ()
+  else if has_arg "--error-update" args then
+    Ref.set rt.error_mode "update"
+  else if has_arg "--error-draw" args then
+    Ref.set rt.error_mode "draw"
+
+probe_assets : Unit ->{} (Bool, Bool, Bool)
+let probe_assets () =
+  let level_ok =
+    match Filesystem.read "assets/Levels/StageOne.txt" with
+    | Ok (text, size) -> size > 0 && String.contains "Starlight Collector" text
+    | Err _ -> false
+  let wrong_case_err =
+    match Filesystem.read "assets/levels/stageone.txt" with
+    | Ok _ -> false
+    | Err _ -> true
+  let palette_ok =
+    match Filesystem.read "assets/Sprites/Palette.txt" with
+    | Ok (text, _) -> String.contains "player=" text
+    | Err _ -> false
+  (level_ok, wrong_case_err, palette_ok)
+
+capability_label : Unit ->{} String
+let capability_label () =
+  match Graphics.require_feature "nonexistent_gpu_feature" with
+  | Ok () -> "unexpected_ok"
+  | Err (Graphics.NoGraphicsContext _) -> "NoGraphicsContext"
+  | Err (Graphics.UnsupportedCapability _) -> "UnsupportedCapability"
+  | Err (Graphics.GraphicsHostFailure _) -> "GraphicsHostFailure"
+
+handle_load : Runtime -> AppContext -> List String ->{} Unit
+let handle_load rt ctx args =
+  parse_cli_flags rt args
+  let (level_ok, wrong_case_err, palette_ok) = probe_assets ()
+  let root = App.root_pool ctx
+  Resource.register root (fun () ->
+    if Ref.get rt.smoke_mode then
+      let rels = join_csv (List.reverse (Ref.get rt.releases))
+      say ("smoke_quit_cleanup:releases=" ++ rels)
+  )
+  let atlas = Render.init_atlas root (record_release rt)
+  let bank = ArcadeAudio.create_root_bank root (record_release rt)
+  Ref.set rt.atlas (Some atlas)
+  Ref.set rt.chime (Some bank)
+  let handles = mount_scene rt ctx
+  let (contacts, touching) = ArcadePhysics.step_contact_probe handles.physics (1.0 / 60.0)
+  if Ref.get rt.smoke_mode then
+    say
+      ("smoke_load:api="
+        ++ Love.api_version
+        ++ ":jit="
+        ++ show (App.is_jit_enabled ())
+        ++ ":identity="
+        ++ Filesystem.get_identity ()
+        ++ ":level="
+        ++ show level_ok
+        ++ ":wrong_case_err="
+        ++ show wrong_case_err
+        ++ ":palette="
+        ++ show palette_ok
+        ++ ":contacts="
+        ++ show contacts
+        ++ ":touching="
+        ++ show touching
+        ++ ":cap_diag="
+        ++ capability_label ())
+
+handle_update : Runtime -> AppContext -> Float ->{} Unit
+let handle_update rt ctx dt =
+  if Ref.get rt.error_mode == "update" then
+    trigger_update_error ()
+  else if Ref.get rt.smoke_mode then
+    step_smoke_frame rt ctx
+  else
+    let (dx, dy) = read_input_axes ()
+    let (next, gained) = State.step_game dx dy dt (Ref.get rt.state)
+    Ref.set rt.state next
+    if gained > 0 then
+      match Ref.get rt.scene with
+      | Some sh ->
+        let _ = ArcadeAudio.trigger_pickup sh.audio
+        ()
+      | None -> ()
+
+handle_keypressed : Runtime -> AppContext -> String -> String -> Bool ->{} Unit
+let handle_keypressed rt ctx key _ _ =
+  if key == "return" || key == "space" then
+    Ref.update rt.state State.start_play
+  else if key == "p" then
+    Ref.update rt.state State.toggle_pause
+  else if key == "r" then
+    let _ = mount_scene rt ctx
+    Ref.update rt.state State.restart_stage
+  else if key == "escape" then
+    Event.quit ()
+
+main : Unit ->{} Unit
+let main () =
+  let rt = {
+    state = Ref.make (State.initial_state "Starlight Collector" 800 600)
+    atlas = Ref.make None
+    chime = Ref.make None
+    scene = Ref.make None
+    releases = Ref.make []
+    smoke_mode = Ref.make false
+    smoke_step = Ref.make 0
+    error_mode = Ref.make ""
+    veto_first_quit = Ref.make false
+    quit_attempts = Ref.make 0
+  }
+  App.install {
+    on_load = handle_load rt
+    on_update = handle_update rt
+    on_draw = fun _ ->
+      if Ref.get rt.error_mode == "draw" then
+        trigger_draw_error ()
+      else
+        match Ref.get rt.atlas with
+        | Some atlas -> Render.draw_frame atlas (Ref.get rt.state)
+        | None -> ()
+    on_keypressed = handle_keypressed rt
+    on_resize = fun _ w h -> Ref.update rt.state (State.apply_resize w h)
+    on_quit = fun _ ->
+      let n = Ref.get rt.quit_attempts + 1
+      Ref.set rt.quit_attempts n
+      Ref.get rt.veto_first_quit && n == 1
+  }

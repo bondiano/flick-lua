@@ -1,0 +1,37 @@
+/// Reviewed LÖVE 11.5 `love.event` bindings (main-thread event queue).
+@when "lua && love"
+module Love.Event exposing (
+  quit,
+  quit_with_code,
+  push_keypressed,
+  push_resize,
+)
+
+foreign module inline """
+local function _love_push_keypressed(key, scancode, isrepeat)
+  love.event.push("keypressed", key, scancode, isrepeat)
+end
+local function _love_push_resize(w, h)
+  love.event.push("resize", w, h)
+end
+"""
+
+/// Enqueues a `"quit"` event with exit status `0`. Respects `love.quit()` veto.
+quit : Unit ->{} Unit
+foreign quit from global "love.event.quit"
+  arity 0
+
+/// Enqueues a `"quit"` event with an explicit integer exit status.
+quit_with_code : Int ->{} Unit
+foreign quit_with_code from global "love.event.quit"
+  arity 1
+
+/// Enqueues a synthetic `"keypressed"` event onto LÖVE's main event queue.
+push_keypressed : String -> String -> Bool ->{} Unit
+foreign push_keypressed from inline "_love_push_keypressed"
+  arity 3
+
+/// Enqueues a synthetic `"resize"` event onto LÖVE's main event queue.
+push_resize : Int -> Int ->{} Unit
+foreign push_resize from inline "_love_push_resize"
+  arity 2

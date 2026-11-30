@@ -1,0 +1,486 @@
+module App exposing (add_ten, main, sum_and_tag)
+
+import HashMap
+import List
+
+type BoxHandle
+
+foreign module inline """
+local box_mt = {}
+box_mt.__index = box_mt
+function box_mt:add(delta)
+  self.val = self.val + delta
+  return self.val
+end
+function box_mt:add_many(first, ...)
+  local n = select("#", ...)
+  local acc = self.val
+  if first ~= nil then acc = acc + first end
+  for i = 1, n do
+    local v = select(i, ...)
+    if v ~= nil then acc = acc + v end
+  end
+  self.val = acc
+  return acc
+end
+function box_mt:__tostring()
+  return "Box(" .. tostring(self.val) .. ")"
+end
+
+local recv_evals = 0
+local shared_box = setmetatable({ val = 10 }, box_mt)
+
+local function make_box(v)
+  return setmetatable({ val = v }, box_mt)
+end
+
+local function next_box()
+  recv_evals = recv_evals + 1
+  return shared_box
+end
+
+local listeners = {}
+local stage1_count = 0
+"""
+
+say : String -> Unit
+foreign pure say from global "print"
+  arity 1
+
+// 1. Nil-safe variant round-trips and nullable/optional boundaries
+rt_any : a -> a
+foreign pure rt_any from inline "function(x) return x end"
+  arity 1
+
+rt_opt_opt : Option (Option Int) -> Option (Option Int)
+foreign pure rt_opt_opt from inline "function(x) return x end"
+  arity 1
+
+rt_opt_bool : Option Bool -> Option Bool
+foreign pure rt_opt_bool from inline "function(x) return x end"
+  arity 1
+
+rt_opt_unit : Option Unit -> Option Unit
+foreign pure rt_opt_unit from inline "function(x) return x end"
+  arity 1
+
+nullable_val : Int -> Option Bool
+foreign pure nullable_val from inline """
+function(k)
+  if k == 0 then return nil end
+  if k == 1 then return false end
+  return true
+end
+"""
+  arity 1
+  nullable
+
+describe_opt_bool : Option Bool -> String
+foreign pure describe_opt_bool from inline """
+function(v)
+  if v == nil then return "nil" end
+  if v == false then return "false" end
+  return "true"
+end
+"""
+  arity 1
+  optional 0
+
+describe_opt_nested : Option (Option Int) -> String
+foreign pure describe_opt_nested from inline """
+function(v)
+  if v == nil then return "nil" end
+  return type(v)
+end
+"""
+  arity 1
+  optional 0
+
+// 2. Zero / one / many returns, nil holes, trailing nil/false, f(g()) vs f((g())), varargs
+multi_zero : Unit -> (Option Int, Option Bool)
+foreign pure multi_zero from inline "function() return end"
+  arity 0
+  returns multi
+
+multi_one : Unit -> (Option Int, Option Bool)
+foreign pure multi_one from inline "function() return 7 end"
+  arity 0
+  returns multi
+
+multi_five : Unit -> (Option Int, Option Int, Option Bool, Option String, Option Int)
+foreign pure multi_five from inline "function() return 1, nil, false, 'ok', nil end"
+  arity 0
+  returns multi
+
+raw_multi : Unit -> Int
+foreign pure raw_multi from inline "function() return 11, 22, 33 end"
+  arity 0
+
+count_args : Int -> Int -> Int
+foreign pure count_args from inline "function(...) return select('#', ...) end"
+  arity 2
+
+varargs_fmt : Option Int -> Option Bool -> List Int -> String
+foreign pure varargs_fmt from inline """
+function(...)
+  local n = select("#", ...)
+  local out = { tostring(n) }
+  for i = 1, n do
+    local v = select(i, ...)
+    out[#out + 1] = v == nil and "nil" or tostring(v)
+  end
+  return table.concat(out, ",")
+end
+"""
+  arity 3
+  optional 0
+  optional 1
+  variadic
+
+mutate_list : List Int -> Int
+foreign pure mutate_list from inline """
+function(xs)
+  xs[1] = 999
+  return #xs
+end
+"""
+  arity 1
+
+// 3. Correlated multi-returns (nil_err, ok_err) and this colon methods
+fake_read : String -> Result String (String, Int)
+foreign pure fake_read from inline """
+function(path)
+  if path == "ok" then return "hello", 5 end
+  return nil, "no such file: " .. path
+end
+"""
+  arity 1
+  returns nil_err
+
+nil_err_false : Unit -> Result String Bool
+foreign pure nil_err_false from inline "function() return false, 'unused' end"
+  arity 0
+  returns nil_err
+
+ok_err_pair : Bool -> Result String (Int, String)
+foreign pure ok_err_pair from inline """
+function(ok)
+  if ok then return true, 42, "good" end
+  return false, "boom"
+end
+"""
+  arity 1
+  returns ok_err
+
+make_box : Int -> BoxHandle
+foreign pure make_box from inline "make_box"
+  arity 1
+
+next_box : Unit -> BoxHandle
+foreign pure next_box from inline "next_box"
+  arity 0
+
+get_recv_evals : Unit -> Int
+foreign pure get_recv_evals from inline "function() return recv_evals end"
+  arity 0
+
+box_add : BoxHandle -> Int -> Int
+foreign pure box_add from global "add"
+  arity 2
+  this
+
+box_add_many : BoxHandle -> Option Int -> List Int -> Int
+foreign pure box_add_many from global "add_many"
+  arity 3
+  this
+  optional 1
+  variadic
+
+box_same : BoxHandle -> BoxHandle -> Bool
+foreign pure box_same from inline "function(a, b) return rawequal(a, b) end"
+  arity 2
+
+box_show : BoxHandle -> String
+foreign pure box_show from inline "function(b) return tostring(b) end"
+  arity 1
+
+// 4. Retained callbacks, partial applications, FuncRef, dynamic dictionaries
+bump_stage1 : Unit -> Int
+foreign pure bump_stage1 from inline "function() stage1_count = stage1_count + 1; return stage1_count end"
+  arity 0
+
+get_stage1 : Unit -> Int
+foreign pure get_stage1 from inline "function() return stage1_count end"
+  arity 0
+
+add_listener : (Int -> Int) -> Unit
+foreign pure add_listener from inline "function(cb) listeners[#listeners + 1] = cb end"
+  arity 1
+
+remove_listener : (Int -> Int) -> Bool
+foreign pure remove_listener from inline """
+function(cb)
+  for i = #listeners, 1, -1 do
+    if rawequal(listeners[i], cb) then
+      table.remove(listeners, i)
+      return true
+    end
+  end
+  return false
+end
+"""
+  arity 1
+
+fire_listeners : Int -> Int
+foreign pure fire_listeners from inline """
+function(x)
+  local acc = 0
+  for i = 1, #listeners do
+    acc = acc + listeners[i](x)
+  end
+  return acc
+end
+"""
+  arity 1
+
+apply_funcref : FuncRef (Int -> Int -> Int) -> Int -> Int -> Int
+foreign pure apply_funcref from inline "function(f, a, b) return f(a, b) end"
+  arity 3
+
+apply_cb1 : (a -> b) -> a -> b
+foreign pure apply_cb1 from inline "function(f, x) return f(x) end"
+  arity 2
+
+apply_show_cb : (Int -> String) -> Int -> String
+foreign pure apply_show_cb from inline "function(f, x) return f(x) end"
+  arity 2
+
+show_opt_int : Option Int -> String
+let show_opt_int o =
+  match o with
+  | None -> "None"
+  | Some n -> "Some(" ++ show n ++ ")"
+
+show_opt_bool : Option Bool -> String
+let show_opt_bool o =
+  match o with
+  | None -> "None"
+  | Some b -> "Some(" ++ show b ++ ")"
+
+show_opt_str : Option String -> String
+let show_opt_str o =
+  match o with
+  | None -> "None"
+  | Some s -> "Some(" ++ s ++ ")"
+
+show_nested : Option (Option Int) -> String
+let show_nested o =
+  match o with
+  | None -> "None"
+  | Some None -> "Some(None)"
+  | Some (Some n) -> "Some(Some(" ++ show n ++ "))"
+
+show_opt_unit : Option Unit -> String
+let show_opt_unit o =
+  match o with
+  | None -> "None"
+  | Some () -> "Some(())"
+
+sub_ints : Int -> Int -> Int
+let sub_ints a b = a - b
+
+make_staged_adder : Int -> Int -> Int
+let make_staged_adder base =
+  let _ = bump_stage1 ()
+  fun x -> base + x
+
+format_with_dict : Show a => a -> String
+let format_with_dict x = "[" ++ show x ++ "]"
+
+@export "sum_and_tag"
+sum_and_tag : Int -> Int -> String -> String
+let sum_and_tag a b tag = tag ++ ":" ++ show (a + b)
+
+@export "add_ten"
+add_ten : Int -> Int
+let add_ten = make_staged_adder 10
+
+main : Unit
+let main =
+  // 1. Nil-safe variants through containers, callbacks, and FFI
+  let opts : List (Option (Option Int)) = [None, Some None, Some (Some 7)]
+  let map =
+    HashMap.empty
+    |> HashMap.insert None "k_none"
+    |> HashMap.insert (Some None) "k_some_none"
+    |> HashMap.insert (Some (Some 7)) "k_some_some"
+  let id_poly = fun x -> x
+  let n0 = rt_opt_opt (apply_cb1 id_poly None)
+  let n1 = rt_opt_opt (apply_cb1 id_poly (Some None))
+  let n2 = rt_opt_opt (apply_cb1 id_poly (Some (Some 9)))
+  let nb = rt_opt_bool (rt_any (Some false))
+  let nu = rt_opt_unit (rt_any (Some ()))
+  let _ =
+    say
+      ("nil_safe:"
+        ++ show (List.length opts)
+        ++ ":"
+        ++ show_opt_str (HashMap.get None map)
+        ++ ":"
+        ++ show_opt_str (HashMap.get (Some None) map)
+        ++ ":"
+        ++ show_opt_str (HashMap.get (Some (Some 7)) map)
+        ++ ":"
+        ++ show_nested n0
+        ++ ":"
+        ++ show_nested n1
+        ++ ":"
+        ++ show_nested n2
+        ++ ":"
+        ++ show_opt_bool nb
+        ++ ":"
+        ++ show_opt_unit nu)
+  let _ =
+    say
+      ("nullable:"
+        ++ show_opt_bool (nullable_val 0)
+        ++ ":"
+        ++ show_opt_bool (nullable_val 1)
+        ++ ":"
+        ++ show_opt_bool (nullable_val 2))
+  let _ =
+    say
+      ("optional:"
+        ++ describe_opt_bool None
+        ++ ":"
+        ++ describe_opt_bool (Some false)
+        ++ ":"
+        ++ describe_opt_bool (Some true)
+        ++ ":"
+        ++ describe_opt_nested None
+        ++ ":"
+        ++ describe_opt_nested (Some None))
+  // 2. Zero / one / many returns, nil holes, adjustment, varargs, list copy
+  let (z0, z1) = multi_zero ()
+  let (o0, o1) = multi_one ()
+  let (m0, m1, m2, m3, m4) = multi_five ()
+  let adjusted_args = count_args 1 (raw_multi ())
+  let adjusted_list = [1, raw_multi ()]
+  let _ =
+    say
+      ("multi:"
+        ++ show_opt_int z0
+        ++ ","
+        ++ show_opt_bool z1
+        ++ "|"
+        ++ show_opt_int o0
+        ++ ","
+        ++ show_opt_bool o1
+        ++ "|"
+        ++ show_opt_int m0
+        ++ ","
+        ++ show_opt_int m1
+        ++ ","
+        ++ show_opt_bool m2
+        ++ ","
+        ++ show_opt_str m3
+        ++ ","
+        ++ show_opt_int m4)
+  let _ = say ("adjust:" ++ show adjusted_args ++ ":" ++ show (List.length adjusted_list))
+  let _ =
+    say
+      ("varargs:"
+        ++ varargs_fmt (Some 1) None [10, 20]
+        ++ "|"
+        ++ varargs_fmt None (Some false) []
+        ++ "|"
+        ++ varargs_fmt None None [5])
+  let src_list = [1, 2, 3]
+  let host_len = mutate_list src_list
+  let first_elem =
+    match List.get 0 src_list with
+    | Some x -> x
+    | None -> -1
+  let _ = say ("list_copy:" ++ show host_len ++ ":" ++ show first_elem)
+  // 3. Correlated multi-returns and colon/self methods
+  let r_ok =
+    match fake_read "ok" with
+    | Ok (s, n) -> "Ok(" ++ s ++ "," ++ show n ++ ")"
+    | Err e -> "Err(" ++ e ++ ")"
+  let r_err =
+    match fake_read "missing" with
+    | Ok (s, n) -> "Ok(" ++ s ++ "," ++ show n ++ ")"
+    | Err e -> "Err(" ++ e ++ ")"
+  let r_false =
+    match nil_err_false () with
+    | Ok b -> "Ok(" ++ show b ++ ")"
+    | Err e -> "Err(" ++ e ++ ")"
+  let r_ok_err_t =
+    match ok_err_pair true with
+    | Ok (n, s) -> "Ok(" ++ show n ++ "," ++ s ++ ")"
+    | Err e -> "Err(" ++ e ++ ")"
+  let r_ok_err_f =
+    match ok_err_pair false with
+    | Ok (n, s) -> "Ok(" ++ show n ++ "," ++ s ++ ")"
+    | Err e -> "Err(" ++ e ++ ")"
+  let _ =
+    say
+      ("correlated:"
+        ++ r_ok
+        ++ "|"
+        ++ r_err
+        ++ "|"
+        ++ r_false
+        ++ "|"
+        ++ r_ok_err_t
+        ++ "|"
+        ++ r_ok_err_f)
+  let v1 = box_add (next_box ()) 5
+  let evals = get_recv_evals ()
+  let b_alias = next_box ()
+  let b_rt = rt_any b_alias
+  let v2 = box_add_many b_rt None [2, 3]
+  let _ =
+    say
+      ("this_handle:"
+        ++ show v1
+        ++ ":"
+        ++ show evals
+        ++ ":"
+        ++ show (box_same b_alias b_rt)
+        ++ ":"
+        ++ show v2
+        ++ ":"
+        ++ box_show b_alias)
+  let _ = make_box 1
+  // 4. Retained callbacks, partial application identity, FuncRef, dynamic dicts
+  let s1_before = get_stage1 ()
+  let cb = make_staged_adder 100
+  let s1_after = get_stage1 ()
+  let _ = add_listener cb
+  let fired1 = fire_listeners 7
+  let fired2 = fire_listeners 8
+  let s1_after_fire = get_stage1 ()
+  let removed = remove_listener cb
+  let fired3 = fire_listeners 9
+  let fr = apply_funcref sub_ints 30 12
+  let dyn_dict = apply_show_cb format_with_dict 42
+  say
+    ("callbacks:"
+      ++ show s1_before
+      ++ ":"
+      ++ show s1_after
+      ++ ":"
+      ++ show s1_after_fire
+      ++ ":"
+      ++ show fired1
+      ++ ":"
+      ++ show fired2
+      ++ ":"
+      ++ show removed
+      ++ ":"
+      ++ show fired3
+      ++ ":"
+      ++ show fr
+      ++ ":"
+      ++ dyn_dict)

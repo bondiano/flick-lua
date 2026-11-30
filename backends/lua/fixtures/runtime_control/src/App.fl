@@ -1,0 +1,95 @@
+module App exposing (main)
+
+import Effect
+import Exit
+import Ref
+import Resource
+
+say : String ->{} Unit
+foreign say from global "print"
+
+effect Ask =
+  ask : Unit ->{} Int
+
+effect Stop =
+  abort stop : forall b. String ->{} b
+
+effect Emit =
+  control emit : String ->{} Unit
+
+main : Unit ->{} Unit
+let main () =
+  // 1. `tail` handler runs in outer context and returns to body.
+  let tail_res =
+    try Ask.ask () + Ask.ask () with
+    | Ask.ask () -> 21
+  // 2. `abort` handler unwinds inner `scope` LIFO finalizers before arm runs.
+  let abort_log = Ref.make ""
+  let push_abort s =
+    Ref.update abort_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let abort_res =
+    try
+      scope {
+        let _ = Resource.acquire_release (task { "1" }) (fun x -> push_abort ("fin" ++ x))
+        let _ = Resource.acquire_release (task { "2" }) (fun x -> push_abort ("fin" ++ x))
+        Stop.stop "halt"
+        push_abort "unreachable"
+        "never"
+      }
+    with
+    | Stop.stop why ->
+      push_abort ("arm:" ++ why)
+      "aborted"
+  say ("tail_abort:" ++ show tail_res ++ "|" ++ Ref.get abort_log ++ ":" ++ abort_res)
+  // 3. `control` handler with one-shot `resume` collects emitted values in order.
+  let collected =
+    try
+      Emit.emit "a"
+      Emit.emit "b"
+      Emit.emit "c"
+    with
+    | Emit.emit s -> [s] ++ resume ()
+    | return () -> []
+  // 4. `control` handler WITHOUT `resume` (discontinue) unwinds inner `scope` LIFO finalizers!
+  let disc_log = Ref.make ""
+  let push_disc s = Ref.update disc_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let disc_res =
+    try
+      scope {
+        let _ = Resource.acquire_release (task { "1" }) (fun x -> push_disc ("fin" ++ x))
+        let _ = Resource.acquire_release (task { "2" }) (fun x -> push_disc ("fin" ++ x))
+        Emit.emit "cut_here"
+        push_disc "unreachable"
+        "done"
+      }
+    with
+    | Emit.emit s -> "cut:" ++ s
+  // 5. Double `resume` in a `control` arm raises a defect cleanly.
+  let double_resume_exit =
+    Effect.exit
+      (task {
+        try Emit.emit "twice" with
+        | Emit.emit _ ->
+          let _ = resume ()
+          resume ()
+      })
+  say
+    ("control:"
+      ++ show collected
+      ++ "|"
+      ++ Ref.get disc_log
+      ++ ":"
+      ++ disc_res
+      ++ "|double_die="
+      ++ show (Exit.has_dies double_resume_exit))
+  // 6. R9 shared `lazy { ... }`: cold before first force, computed once.
+  let lazy_runs = Ref.make 0
+  let cell = lazy {
+    Ref.update lazy_runs (fun n -> n + 1)
+    40 + Ref.get lazy_runs
+  }
+  let l0 = Ref.get lazy_runs
+  let l1 = await cell
+  let l2 = await cell
+  let l3 = Ref.get lazy_runs
+  say ("lazy:" ++ show l0 ++ ":" ++ show l1 ++ ":" ++ show l2 ++ ":" ++ show l3)

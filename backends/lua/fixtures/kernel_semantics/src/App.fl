@@ -1,0 +1,180 @@
+// Independent end-to-end kernel fixture for #831 across all Lua profiles
+// (lua51, luajit, LÖVE, WoW): folded vs dynamic arithmetic, Float/HashMap/HashSet
+// semantics, UTF-16 strings & lone surrogates, BigInt & untagged BigInt/List
+// matching, and index-zero List/Bytes operations.
+module App exposing (main)
+
+import Bytes
+import EqHash
+import Float32
+import HashMap
+import HashSet
+import Int64
+import UInt32
+import UInt64
+
+say : String -> Unit
+foreign pure say from global "print"
+
+same : a -> a
+let same x = x
+
+untagged type Val = VBig BigInt | VList (List Int) | VNum Int
+
+classify : Val -> String
+let classify v =
+  match v with
+  | VBig n -> "big:" ++ show n
+  | VList xs -> "list:" ++ show (List.length xs)
+  | VNum n -> "num:" ++ show n
+
+// 1. Signed wrapping i32: folded vs dynamic
+let i32_line =
+  let max = same 2147483647
+  let min = same (-2147483648)
+  let zero = same 0
+  let folded = (
+    2147483647 + 1,
+    2147483647 * 2147483647,
+    -7 / 2,
+    -7 % 2,
+    5 / 0,
+    5 % 0,
+    -2147483648 / -1,
+    -2147483648 % -1,
+  )
+  let dynamic = (
+    max + 1,
+    max * max,
+    same (-7) / 2,
+    same (-7) % 2,
+    same 5 / zero,
+    same 5 % zero,
+    min / (-1),
+    min % (-1),
+  )
+  let shifts = (
+    Int.shift_left (same 1) (-1),
+    Int.shift_left (same 1) 33,
+    Int.shift_right (same (-8)) 1,
+    Int.shift_right_unsigned (same (-8)) 1,
+  )
+  let checked = (
+    Int.checked_add max 1 |> Result.is_err,
+    Int.checked_div min (-1) |> Result.is_err,
+    Int.checked_rem min (-1) == Ok 0,
+    Int.checked_div 7 zero |> Result.is_err,
+  )
+  say (show (folded == dynamic, dynamic, shifts, checked))
+
+// 2. Float SameValueZero, HashMap & HashSet with NaN, -0/+0, infinities, structural keys, formatting thresholds
+let float_line =
+  let nan = same 0.0 / 0.0
+  let neg0 = same (-1.0) * 0.0
+  let pos_inf = same 1.0 / 0.0
+  let neg_inf = same (-1.0) / 0.0
+  let fset = HashSet.from_list EqHash.canonical [nan, nan, neg0, 0.0, pos_inf, neg_inf]
+  let fmap =
+    HashMap.from_list EqHash.canonical [
+      (nan, "nan"),
+      (neg0, "zero"),
+      (0.0, "zero2"),
+      (pos_inf, "inf"),
+    ]
+  let rmap =
+    HashMap.from_list EqHash.canonical [({ k = nan; z = neg0 }, 1), ({ k = nan; z = 0.0 }, 2)]
+  let fmt = [
+    show (same 1e20),
+    show (same 1e21),
+    show (same 0.000001),
+    show (same 1e-7),
+    show (same 5e-324),
+    show neg0,
+  ]
+  say
+    (show (
+      nan == nan,
+      neg0 == 0.0,
+      Float.same_value neg0 0.0,
+      HashSet.size fset,
+      HashSet.member nan fset,
+      HashSet.member 0.0 fset,
+      HashSet.member neg0 fset,
+      HashMap.size fmap,
+      HashMap.get nan fmap,
+      HashMap.get neg0 fmap,
+      HashMap.size rmap,
+      HashMap.get { k = nan; z = 0.0 } rmap,
+      fmt,
+    ))
+
+// 3. Strings: ASCII, Cyrillic, supplementary scalar, embedded NUL, lone surrogates, Unicode case
+let string_line =
+  let earth = same "a\u{1F30D}b"
+  let hi = String.slice 1 2 earth
+  let lo = String.slice 2 3 earth
+  let nul = same "a\u{0}b"
+  say
+    (show (
+      String.length (same "abc"),
+      String.length (same "ядро"),
+      String.length earth,
+      String.length nul,
+      String.char_code_at 1 nul,
+      String.index_of lo earth,
+      String.last_index_of hi (earth ++ earth),
+      hi ++ lo == "\u{1F30D}",
+      String.to_upper (same "straße"),
+      String.to_lower (same "ΣΣ"),
+    ))
+
+// 4. BigInt, fixed-width, and untagged BigInt vs List discrimination
+let wide_line =
+  let b = same (2n ** 128n)
+  let u32_mul = same 4294967295u32 * 4294967295u32
+  let i64_wrap = same Int64.max_value + 1i64
+  let u64_wrap = same UInt64.max_value + 1u64
+  let f32_single = Float32.from_bigint (same 18014399583223809n)
+  let tags = [
+    classify (VBig (same 42n)),
+    classify (VList (same [1, 2, 3])),
+    classify (VNum (same 7)),
+  ]
+  say
+    (show (
+      b == 340282366920938463463374607431768211456n,
+      u32_mul,
+      i64_wrap,
+      u64_wrap,
+      f32_single == 18014400656965632.0f32,
+      tags,
+    ))
+
+// 5. Index-zero collection operations across List and Bytes
+let index_line =
+  let xs = same [10, 20, 10, 30]
+  let bs = Bytes.decode_base64url (same "AID_") |> Option.with_default Bytes.empty
+  let sliced = Bytes.slice 1 3 bs |> Option.map Bytes.to_list
+  say
+    (show (
+      List.get 0 xs,
+      List.get (-1) xs,
+      List.get 4 xs,
+      List.find_index (fun x -> x == 10) xs,
+      List.find_last_index (fun x -> x == 10) xs,
+      List.find_first_with_index (fun x -> x > 15) xs,
+      List.map_indexed (fun i x -> i * 100 + x) xs,
+      List.slice 1 (-1) xs,
+      Bytes.length bs,
+      Bytes.get 0 bs,
+      Bytes.get 2 bs,
+      Bytes.get (-1) bs,
+      Bytes.get 3 bs,
+      sliced,
+      Bytes.slice 2 1 bs |> Option.is_none,
+      Bytes.equal_constant_time bs bs,
+      Bytes.equal [0, 128, 255] (Bytes.to_list bs),
+    ))
+
+main : Unit -> Unit
+let main () = ()

@@ -1,0 +1,98 @@
+/// Procedural audio chime backed by `Love.Audio` and conservatively shared
+/// `SoundData` (`Love.Resource.Shared`).
+///
+/// The root scope owns the shared `SoundData` sample buffer; each scene retains
+/// an alias (`retain_in_pool`) and owns its playable `Source` (`own_in_pool`).
+/// Scene restarts release the old `Source` and decrement the shared refcount
+/// without prematurely releasing the underlying `SoundData` while the root
+/// scope remains alive.
+@when "lua && love"
+module Arcade.Audio exposing (
+  ChimeBank,
+  SceneAudio,
+  create_root_bank,
+  create_scene_audio,
+  trigger_pickup,
+  shared_sound_refcount,
+  shared_sound_released,
+)
+
+import Love.Audio as Audio exposing (SoundData, Source)
+import Love.Resource as Resource exposing (Owned, Pool, Shared)
+import Ref
+
+/// Root-owned shared sound data and release telemetry.
+type alias ChimeBank = {
+  sound : Shared SoundData
+  releases : Ref Int
+}
+
+/// Scene-owned audio source bound to a scene `Pool`.
+type alias SceneAudio = {
+  source : Owned Source
+  triggers : Ref Int
+}
+
+fill_square_wave : SoundData -> Int -> Int ->{} Unit
+let rec fill_square_wave data i count =
+  if i >= count then
+    ()
+  else
+    let sample = if (i / 25) % 2 == 0 then 0.25 else -0.25
+    Audio.set_sample data i sample
+    fill_square_wave data (i + 1) count
+
+/// Allocates a procedural 0.08s chime `SoundData`, wraps it in conservative
+/// shared ownership, and registers the root release in `root_pool`.
+create_root_bank : Pool -> (String ->{} Unit) ->{} ChimeBank
+let create_root_bank root_pool log_release =
+  let samples = 3528
+  let data = Audio.new_sound_data samples 44100 16 1
+  fill_square_wave data 0 samples
+  let releases = Ref.make 0
+  let shared =
+    Resource.share data (fun d ->
+      Ref.update releases (fun n -> n + 1)
+      log_release "root_chime"
+      Audio.release_sound_data d
+    )
+  Resource.register root_pool (fun () -> Resource.release_shared shared)
+  {
+    sound = shared
+    releases = releases
+  }
+
+/// Creates a scene-scoped `Source` retaining an alias to `bank.sound` for the
+/// lifetime of `scene_pool`.
+create_scene_audio : ChimeBank -> Pool -> (String ->{} Unit) ->{} SceneAudio
+let create_scene_audio bank scene_pool log_release =
+  let retained = Resource.retain_in_pool scene_pool bank.sound
+  let src = Audio.new_source_from_data (Resource.shared_value retained) "static"
+  Audio.set_volume src 0.5
+  let owned =
+    Resource.own_in_pool scene_pool src (fun s ->
+      Audio.stop s
+      log_release "scene_source"
+      Audio.release_source s
+    )
+  {
+    source = owned
+    triggers = Ref.make 0
+  }
+
+/// Rewinds and plays the pickup chime, returning whether the source is active.
+trigger_pickup : SceneAudio ->{} Bool
+let trigger_pickup audio =
+  let src = Resource.value audio.source
+  Audio.stop src
+  let _ = Audio.play src
+  Ref.update audio.triggers (fun n -> n + 1)
+  Audio.is_playing src
+
+/// Current live reference count on the shared chime `SoundData`.
+shared_sound_refcount : ChimeBank ->{} Int
+let shared_sound_refcount bank = Resource.shared_refcount bank.sound
+
+/// Whether the underlying `SoundData` has been released.
+shared_sound_released : ChimeBank ->{} Bool
+let shared_sound_released bank = Resource.shared_is_released bank.sound

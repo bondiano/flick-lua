@@ -1,0 +1,157 @@
+// Independent Lua conformance case: effects, handlers (tail/abort/control),
+// cold tasks, LIFO scopes/resources, nested provide/Layer, R9 lazy, sync catch,
+// double-resume defect, and proved-synchronous zero-coroutine execution.
+module App exposing (bench_sync, main, run_effects)
+
+import Effect
+import Exit
+import Layer
+import Ref
+import Resource
+import Scope
+
+foreign module inline """
+local function host_checked_op(code)
+  if code < 0 then
+    error("host_neg_" .. tostring(code))
+  end
+  return "ok:" .. tostring(code)
+end
+"""
+
+type error BadCode = BadCode Int
+type error HostFail = HostFail String
+
+to_host_fail : String -> HostFail
+let to_host_fail msg = HostFail msg
+
+host_op : Int ->{; HostFail} String
+foreign host_op from inline "host_checked_op"
+  catch to_host_fail
+
+service EnvTag =
+  tag : Unit ->{} String
+
+effect Ask =
+  ask : Unit ->{} Int
+
+effect Stop =
+  abort stop : forall b. String ->{} b
+
+effect Emit =
+  control emit : String ->{} Unit
+
+bench_sync : Int ->{} Int
+let bench_sync limit =
+  let acc = Ref.make 0
+  let layer = Layer.succeed EnvTag { tag = fun () -> "sync" }
+  loop : Int ->{} Int
+  let rec loop i =
+    if i >= limit then
+      Ref.get acc
+    else
+      let v =
+        try
+          provide layer {
+            if EnvTag.tag () == "sync" then i else Fail.fail (BadCode i)
+          }
+        with
+        | BadCode n -> n
+      Ref.update acc (fun cur -> cur + v)
+      loop (i + 1)
+  loop 0
+
+run_effects : Int ->{} String
+let run_effects seed =
+  // 1. Cold tasks are never memoized.
+  let runs = Ref.make 0
+  let cold = task {
+    Ref.update runs (fun n -> n + 1)
+    Ref.get runs + seed
+  }
+  let c0 = Ref.get runs
+  let c1 = await cold
+  let c2 = await cold
+  // 2. Tail handler + abort unwinding LIFO resources before arm runs.
+  let tail_sum =
+    try Ask.ask () + Ask.ask () with
+    | Ask.ask () -> seed + 10
+  let abort_log = Ref.make ""
+  let push_a s = Ref.update abort_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let abort_val =
+    try
+      scope {
+        let _ = Resource.acquire_release (task { "r1" }) (fun x -> push_a ("rel:" ++ x))
+        Scope.defer (fun ex -> push_a ("def:" ++ show (Exit.is_success ex)))
+        let _ = Resource.acquire_release (task { "r2" }) (fun x -> push_a ("rel:" ++ x))
+        Effect.ensuring
+          (task { push_a "ens" })
+          (task {
+            push_a "pre"
+            Stop.stop "halt"
+            push_a "dead"
+            "never"
+          })
+      }
+    with
+    | Stop.stop why ->
+      push_a ("arm:" ++ why)
+      "aborted"
+  // 3. Control handler: resume collects trace; discontinue unwinds inner LIFO scope; double-resume dies.
+  let emitted =
+    try
+      Emit.emit "x"
+      Emit.emit "y"
+    with
+    | Emit.emit s -> [s] ++ resume ()
+    | return () -> []
+  let disc_log = Ref.make ""
+  let push_d s = Ref.update disc_log (fun cur -> if cur == "" then s else cur ++ "," ++ s)
+  let disc_val =
+    try
+      scope {
+        let _ = Resource.acquire_release (task { "d1" }) (fun x -> push_d ("fin:" ++ x))
+        let _ = Resource.acquire_release (task { "d2" }) (fun x -> push_d ("fin:" ++ x))
+        Emit.emit "cut"
+        push_d "dead"
+        "never"
+      }
+    with
+    | Emit.emit s -> "disc:" ++ s
+  let double_die =
+    Exit.has_dies
+      (Effect.exit
+        (task {
+          try Emit.emit "two" with
+          | Emit.emit _ ->
+            let _ = resume ()
+            resume ()
+        }))
+  // 4. Nested provide (no hoisting) + R9 shared lazy + foreign sync catch (ok & err).
+  let outer = Layer.succeed EnvTag { tag = fun () -> "out" }
+  let inner = Layer.succeed EnvTag { tag = fun () -> "in" }
+  let prov =
+    provide outer {
+      let a = EnvTag.tag ()
+      let b = provide inner { EnvTag.tag () }
+      let c = EnvTag.tag ()
+      a ++ "," ++ b ++ "," ++ c
+    }
+  let lazy_hits = Ref.make 0
+  let cell = lazy {
+    Ref.update lazy_hits (fun n -> n + 1)
+    seed * 2 + Ref.get lazy_hits
+  }
+  let l0 = Ref.get lazy_hits
+  let l1 = await cell
+  let l2 = await cell
+  let l3 = Ref.get lazy_hits
+  let f_ok = try host_op seed with | HostFail m -> "err:" ++ m
+  let f_err = try host_op (0 - seed) with | HostFail m -> "err:" ++ m
+  "cold=" ++ show c0 ++ ":" ++ show c1 ++ ":" ++ show c2
+    ++ "\ntail_abort=" ++ show tail_sum ++ "|" ++ Ref.get abort_log ++ ":" ++ abort_val
+    ++ "\ncontrol=" ++ show emitted ++ "|" ++ Ref.get disc_log ++ ":" ++ disc_val ++ "|double_die=" ++ show double_die
+    ++ "\nprov_lazy_catch=" ++ prov ++ "|" ++ show l0 ++ ":" ++ show l1 ++ ":" ++ show l2 ++ ":" ++ show l3 ++ "|" ++ f_ok ++ "|" ++ f_err
+
+main : Unit ->{} Unit
+let main () = ()

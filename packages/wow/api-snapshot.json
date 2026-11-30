@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "package": "wow",
+  "package_version": "0.1.0",
+  "verification_status": "documentation_and_lua51_simulator_only",
+  "verification_note": "Curated against pinned Blizzard_APIDocumentationGenerated snapshots and exercised on PUC-Rio Lua 5.1.5 + luac -p simulator harnesses. No live Blizzard WoW client binary runs on this Linux CI host; simulator tests are not advertised as live-client compatibility.",
+  "profiles": {
+    "wow-retail": {
+      "environment": "lua/wow-retail",
+      "product": "World of Warcraft Retail (Midnight)",
+      "version": "12.1.5",
+      "build": "12.1.5.70961",
+      "interface": 120105,
+      "source_mirror": "https://github.com/Gethe/wow-ui-source/tree/ab5cb850a3f65e742959e379c4689353a2f4549f",
+      "snapshot_file": "backends/lua/profiles/api/wow-retail.txt"
+    },
+    "wow-forever": {
+      "environment": "lua/wow-forever",
+      "product": "World of Warcraft: Forever",
+      "version": "1.60.1",
+      "build": "1.60.1.71037",
+      "interface": 16001,
+      "source_mirror": "https://github.com/Gethe/wow-ui-source/tree/734f065329cff4992835b01a84f210a297db91b6",
+      "snapshot_file": "backends/lua/profiles/api/wow-forever.txt"
+    }
+  },
+  "restricted_snippet_policy": {
+    "ordinary_flick_lua_accepted_as_restricted_snippet": false,
+    "refused_apis": [
+      "SecureHandlerExecute",
+      "SecureHandlerWrapScript",
+      "SecureHandlerUnwrapScript",
+      "SecureHandlerSetFrameRef",
+      "RegisterStateDriver",
+      "UnregisterStateDriver",
+      "RegisterAttributeDriver",
+      "UnregisterAttributeDriver",
+      "RestrictedEnvironment"
+    ]
+  },
+  "bindings": [
+    {
+      "symbol": "CreateFrame",
+      "kind": "global",
+      "module": "Wow.Frame",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "protected_guarded",
+      "may_return_secret": false,
+      "protected_in_combat": true,
+      "notes": "Creating secure templates in combat lockdown is restricted; non-protected status frames are created outside combat."
+    },
+    {
+      "symbol": "C_UI.GetUIParent",
+      "kind": "global",
+      "module": "Wow.Frame",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Returns the root UIParent frame handle."
+    },
+    {
+      "symbol": "C_Timer.After",
+      "kind": "global",
+      "module": "Wow.Timer",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "One-shot delayed callback; runs synchronously to completion when fired."
+    },
+    {
+      "symbol": "C_Timer.NewTimer",
+      "kind": "global",
+      "module": "Wow.Timer",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Cancellable one-shot timer handle supporting :Cancel() and Scope cleanup."
+    },
+    {
+      "symbol": "C_Timer.NewTicker",
+      "kind": "global",
+      "module": "Wow.Timer",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Cancellable repeating ticker handle supporting :Cancel() and Scope cleanup."
+    },
+    {
+      "symbol": "C_RestrictedActions.InCombatLockdown",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Queries whether combat lockdown is currently active before protected frame operations."
+    },
+    {
+      "symbol": "C_RestrictedActions.CheckAllowProtectedFunctions",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Checks whether protected frame functions are currently allowed."
+    },
+    {
+      "symbol": "C_CombatLog.IsCombatLogRestricted",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Midnight combat-log restriction status."
+    },
+    {
+      "symbol": "C_ChatInfo.InChatMessagingLockdown",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Midnight chat messaging lockdown status."
+    },
+    {
+      "symbol": "issecretvalue",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "secret_predicate",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Midnight combat-secrecy predicate; detects opaque secret values before access or persistence."
+    },
+    {
+      "symbol": "canaccessvalue",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "secret_predicate",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Checks whether current tainted execution path may read the given value."
+    },
+    {
+      "symbol": "canaccesssecrets",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "secret_predicate",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Checks whether current execution path has secret access."
+    },
+    {
+      "symbol": "issecrettable",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "secret_predicate",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Checks whether a Lua table is secret-tainted; SavedVariables refuses secret tables."
+    },
+    {
+      "symbol": "canaccesstable",
+      "kind": "global",
+      "module": "Wow.Security",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "secret_predicate",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Checks whether a Lua table is accessible on the current execution path."
+    },
+    {
+      "symbol": "GetBuildInfo",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Returns (version, build, date, tocVersion)."
+    },
+    {
+      "symbol": "GetTime",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Monotonic client uptime in seconds."
+    },
+    {
+      "symbol": "GetZoneText",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Current zone display text."
+    },
+    {
+      "symbol": "GetRealZoneText",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Current canonical zone name."
+    },
+    {
+      "symbol": "GetSubZoneText",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Current sub-zone name."
+    },
+    {
+      "symbol": "GetRealmName",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Current realm display name."
+    },
+    {
+      "symbol": "C_AddOns.GetAddOnMetadata",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Reads a .toc header field for an addon."
+    },
+    {
+      "symbol": "C_AddOns.IsAddOnLoaded",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Returns (loadedOrLoading, loaded)."
+    },
+    {
+      "symbol": "UnitName",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "combat_restricted",
+      "may_return_secret": true,
+      "protected_in_combat": false,
+      "notes": "May return Midnight secret values in restricted combat contexts; wrapped as SecretValue so secret metadata is never silently dropped."
+    },
+    {
+      "symbol": "UnitAffectingCombat",
+      "kind": "global",
+      "module": "Wow.Client",
+      "flavors": ["wow-retail", "wow-forever"],
+      "security": "combat_restricted",
+      "may_return_secret": true,
+      "protected_in_combat": false,
+      "notes": "May return Midnight secret values in restricted combat contexts; wrapped as SecretValue."
+    },
+    {
+      "symbol": "C_PaperDollInfo.CanCursorCanGoInSlot",
+      "kind": "global",
+      "module": "Wow.Retail",
+      "flavors": ["wow-retail"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Retail 12.1.5-only API (absent in wow-forever.txt); gated with @when \"lua && wow-retail\"."
+    },
+    {
+      "symbol": "C_ActionBar.ShouldShowKeyring",
+      "kind": "global",
+      "module": "Wow.Forever",
+      "flavors": ["wow-forever"],
+      "security": "public",
+      "may_return_secret": false,
+      "protected_in_combat": false,
+      "notes": "Forever 1.60.1-only API (absent in wow-retail.txt); gated with @when \"lua && wow-forever\"."
+    }
+  ]
+}

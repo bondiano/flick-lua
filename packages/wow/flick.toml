@@ -1,0 +1,10 @@
+schema-version = 1
+
+[package]
+name = "wow"
+version = "0.1.0"
+flick = ">=0.2, <0.3"
+when = "lua && (wow-retail || wow-forever)"
+
+[project]
+kind = "lib"

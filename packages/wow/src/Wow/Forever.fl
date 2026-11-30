@@ -1,0 +1,24 @@
+/// World of Warcraft: Forever (1.60.1.71037, interface 16001)
+/// flavor-specific bindings.
+///
+/// Using this module on `lua/wow-retail` or `lua/love` fails predictably via
+/// `@when "lua && wow-forever"`.
+@when "lua && wow-forever"
+module Wow.Forever exposing (
+  build_version,
+  interface_version,
+  should_show_keyring,
+)
+
+/// Pinned WoW Forever `.toc` interface version.
+interface_version : Int
+let interface_version = 16001
+
+/// Pinned WoW Forever client build string.
+build_version : String
+let build_version = "1.60.1.71037"
+
+/// Forever-only action-bar keyring query (`C_ActionBar.ShouldShowKeyring`).
+should_show_keyring : Unit ->{} Bool
+foreign should_show_keyring from global "C_ActionBar.ShouldShowKeyring"
+  arity 0

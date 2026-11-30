@@ -1,0 +1,35 @@
+// Benchmark W2: proved-synchronous service provide + typed-error dispatch loop (#840).
+// Must allocate ZERO coroutines across all iterations (proved-sync lowering).
+module App exposing (bench_sync, main)
+
+import Layer
+import Ref
+
+type error Skip = Skip Int
+
+service Weight =
+  factor : Unit ->{} Int
+
+bench_sync : Int -> Int ->{} Int
+let bench_sync limit seed =
+  let acc = Ref.make 0
+  let layer = Layer.succeed Weight { factor = fun () -> seed }
+  loop : Int ->{} Int
+  let rec loop i =
+    if i >= limit then
+      Ref.get acc
+    else
+      let v =
+        try
+          provide layer {
+            let w = Weight.factor ()
+            if i % 17 == 0 then Fail.fail (Skip (i + w)) else i * w + 1
+          }
+        with
+        | Skip n -> n * 2
+      Ref.update acc (fun cur -> cur + v)
+      loop (i + 1)
+  loop 0
+
+main : Unit ->{} Unit
+let main () = ()

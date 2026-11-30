@@ -1,0 +1,222 @@
+/// Typed World of Warcraft `C_Timer` bindings (`After`, `NewTimer`,
+/// `NewTicker`) with `Scope`-owned cancellation cleanup.
+///
+/// Gated via `@when` to WoW flavors whose API snapshot defines `C_Timer`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Timer exposing (
+  BoundedTimer,
+  CoalescingTimer,
+  TimerHandle,
+  after,
+  bounded_is_active,
+  bounded_run_count,
+  cancel,
+  cancel_bounded,
+  cancel_coalescing,
+  coalescing_dropped_count,
+  coalescing_run_count,
+  is_cancelled,
+  new_bounded_ticker,
+  new_bounded_ticker_scoped,
+  new_coalescing_timer,
+  new_coalescing_timer_scoped,
+  new_ticker,
+  new_ticker_scoped,
+  new_timer,
+  new_timer_scoped,
+  trigger_coalescing,
+)
+
+import Ref
+import Scope
+
+/// Opaque WoW `FunctionContainer` handle returned by `C_Timer.NewTimer` / `NewTicker`.
+type TimerHandle
+
+/// Schedules a one-shot callback after `seconds` (`C_Timer.After`).
+after : Float -> (Unit ->{} Unit) ->{} Unit
+foreign after from global "C_Timer.After"
+  arity 2
+
+/// Creates a cancellable one-shot timer (`C_Timer.NewTimer`).
+new_timer : Float -> (Unit ->{} Unit) ->{} TimerHandle
+foreign new_timer from global "C_Timer.NewTimer"
+  arity 2
+
+/// Creates a cancellable repeating ticker (`C_Timer.NewTicker(sec, cb, iterations)`).
+new_ticker : Float -> (Unit ->{} Unit) -> Option Int ->{} TimerHandle
+foreign new_ticker from global "C_Timer.NewTicker"
+  arity 3
+  optional 2
+
+/// Cancels an active timer or ticker handle (`handle:Cancel()`).
+cancel : TimerHandle ->{} Unit
+foreign cancel from global "Cancel"
+  arity 1
+  this
+
+/// Returns whether the timer or ticker handle was cancelled (`handle:IsCancelled()`).
+is_cancelled : TimerHandle ->{} Bool
+foreign is_cancelled from global "IsCancelled"
+  arity 1
+  this
+
+/// Creates a one-shot timer that automatically cancels when the enclosing `Scope` closes.
+new_timer_scoped : Float -> (Unit ->{} Unit) ->{Scope s} TimerHandle
+let new_timer_scoped seconds cb =
+  let handle = new_timer seconds cb
+  Scope.defer (fun _ -> cancel handle)
+  handle
+
+/// Creates a repeating ticker that automatically cancels when the enclosing `Scope` closes.
+new_ticker_scoped : Float -> (Unit ->{} Unit) -> Option Int ->{Scope s} TimerHandle
+let new_ticker_scoped seconds cb iterations =
+  let handle = new_ticker seconds cb iterations
+  Scope.defer (fun _ -> cancel handle)
+  handle
+
+/// Explicit cadence- and run-bounded repeating ticker with scope-owned teardown.
+/// Never tunes global Lua GC; enforces `min_interval` floor and `max_runs` cap.
+type alias BoundedTimer = {
+  handle : TimerHandle
+  active : Ref Bool
+  runs : Ref Int
+  max_runs : Option Int
+}
+
+/// Cancels a `BoundedTimer` idempotently.
+cancel_bounded : BoundedTimer ->{} Unit
+let cancel_bounded bt =
+  if Ref.get bt.active then
+    Ref.set bt.active false
+    cancel bt.handle
+  else
+    ()
+
+/// Returns how many times `bt` has executed.
+bounded_run_count : BoundedTimer ->{} Int
+let bounded_run_count bt = Ref.get bt.runs
+
+/// Returns whether `bt` is still active and uncancelled.
+bounded_is_active : BoundedTimer ->{} Bool
+let bounded_is_active bt = Ref.get bt.active && not (is_cancelled bt.handle)
+
+/// Creates a repeating ticker enforcing a minimum cadence floor (`min_interval`)
+/// and an explicit optional execution cap (`max_runs`).
+new_bounded_ticker : Float -> Float -> Option Int -> (Unit ->{} Unit) ->{} BoundedTimer
+let new_bounded_ticker requested_seconds min_interval max_runs cb =
+  let interval = if requested_seconds < min_interval then min_interval else requested_seconds
+  let active = Ref.make true
+  let runs = Ref.make 0
+  let handle_cell : Ref (Option TimerHandle) = Ref.make None
+  let h =
+    new_ticker
+      interval
+      (fun () ->
+        if Ref.get active then
+          let next_runs = Ref.get runs + 1
+          let allowed =
+            match max_runs with
+            | Some cap -> next_runs <= cap
+            | None -> true
+          if allowed then
+            Ref.set runs next_runs
+            cb ()
+            match max_runs with
+            | Some cap when next_runs >= cap ->
+              Ref.set active false
+              match Ref.get handle_cell with
+              | Some th -> cancel th
+              | None -> ()
+            | _ -> ()
+          else
+            Ref.set active false
+            match Ref.get handle_cell with
+            | Some th -> cancel th
+            | None -> ()
+        else
+          ()
+      )
+      max_runs
+  Ref.set handle_cell (Some h)
+  { handle = h; active = active; runs = runs; max_runs = max_runs }
+
+/// Creates a `BoundedTimer` automatically cancelled when the enclosing `Scope` exits.
+new_bounded_ticker_scoped :
+  Float -> Float -> Option Int -> (Unit ->{} Unit) ->{Scope s} BoundedTimer
+let new_bounded_ticker_scoped requested_seconds min_interval max_runs cb =
+  let bt = new_bounded_ticker requested_seconds min_interval max_runs cb
+  Scope.defer (fun _ -> cancel_bounded bt)
+  bt
+
+/// Explicit coalescing one-shot timer: repeated `trigger_coalescing` calls while a
+/// timer is already pending collapse into a single `C_Timer.NewTimer` callback.
+type alias CoalescingTimer = {
+  delay : Float
+  callback : Unit ->{} Unit
+  pending : Ref (Option TimerHandle)
+  disposed : Ref Bool
+  runs : Ref Int
+  coalesced : Ref Int
+}
+
+/// Creates a coalescing timer that schedules at most one active `C_Timer.NewTimer` at once.
+new_coalescing_timer : Float -> (Unit ->{} Unit) ->{} CoalescingTimer
+let new_coalescing_timer delay callback = {
+  delay = if delay < 0.0 then 0.0 else delay
+  callback = callback
+  pending = Ref.make None
+  disposed = Ref.make false
+  runs = Ref.make 0
+  coalesced = Ref.make 0
+}
+
+/// Cancels any pending execution and marks the coalescing timer disposed.
+cancel_coalescing : CoalescingTimer ->{} Unit
+let cancel_coalescing ct =
+  Ref.set ct.disposed true
+  match Ref.get ct.pending with
+  | Some h ->
+    Ref.set ct.pending None
+    cancel h
+  | None -> ()
+
+/// Requests execution after `ct.delay`. If already pending, records a coalesced
+/// trigger without registering an extra host timer. Returns `true` if a new
+/// host timer was armed.
+trigger_coalescing : CoalescingTimer ->{} Bool
+let trigger_coalescing ct =
+  if Ref.get ct.disposed then
+    false
+  else
+    match Ref.get ct.pending with
+    | Some _ ->
+      Ref.update ct.coalesced (fun n -> n + 1)
+      false
+    | None ->
+      let h =
+        new_timer ct.delay (fun () ->
+          Ref.set ct.pending None
+          if not (Ref.get ct.disposed) then
+            Ref.update ct.runs (fun n -> n + 1)
+            ct.callback ()
+          else
+            ()
+        )
+      Ref.set ct.pending (Some h)
+      true
+
+/// Number of times `ct` actually executed its callback.
+coalescing_run_count : CoalescingTimer ->{} Int
+let coalescing_run_count ct = Ref.get ct.runs
+
+/// Number of redundant triggers collapsed while `ct` was already pending.
+coalescing_dropped_count : CoalescingTimer ->{} Int
+let coalescing_dropped_count ct = Ref.get ct.coalesced
+
+/// Creates a `CoalescingTimer` bound to the enclosing `Scope`.
+new_coalescing_timer_scoped : Float -> (Unit ->{} Unit) ->{Scope s} CoalescingTimer
+let new_coalescing_timer_scoped delay callback =
+  let ct = new_coalescing_timer delay callback
+  Scope.defer (fun _ -> cancel_coalescing ct)
+  ct

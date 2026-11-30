@@ -1,0 +1,98 @@
+/// Source-mapped error reporting for World of Warcraft addons using the
+/// embedded `_flick/sourcemap.lua` table without `require`, `loadfile`, `io`,
+/// or `debug.getinfo`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Errors exposing (
+  addon_name,
+  get_slot,
+  guard_call,
+  map_location,
+  raise_mapped,
+  rewrite_traceback,
+  set_slot,
+)
+
+foreign module inline """
+local function wow_addon_name()
+  return ns.addon_name or ""
+end
+local function wow_get_slot(key)
+  local slots = ns.__addon_slots
+  if type(slots) ~= "table" then
+    return nil
+  end
+  return slots[key]
+end
+local function wow_set_slot(key, val)
+  local slots = ns.__addon_slots
+  if type(slots) ~= "table" then
+    slots = {}
+    ns.__addon_slots = slots
+  end
+  slots[key] = val
+end
+local function wow_map_location(chunk, line)
+  local sm = ns.__flick_source_map
+  if sm and sm.map_location then
+    return sm.map_location(chunk, tostring(line)) or (chunk .. ":" .. tostring(line))
+  end
+  return chunk .. ":" .. tostring(line)
+end
+local function wow_rewrite_tb(text)
+  local sm = ns.__flick_source_map
+  if sm and sm.rewrite then
+    return sm.rewrite(text)
+  end
+  return text
+end
+local function wow_guard_call(fn)
+  local sm = ns.__flick_source_map
+  if sm and sm.pcall then
+    return sm.pcall(fn)
+  end
+  return pcall(fn)
+end
+local function wow_raise_mapped(msg)
+  error(msg, 3)
+end
+"""
+
+/// Returns the addon folder name passed as the first `.toc` vararg (`...`).
+addon_name : Unit ->{} String
+foreign addon_name from inline "wow_addon_name"
+  arity 0
+
+/// Reads a private addon-namespace slot from `ns.__addon_slots` (cleared on reload).
+get_slot : String ->{} Option a
+foreign get_slot from inline "wow_get_slot"
+  arity 1
+  nullable
+
+/// Stores a private addon-namespace slot in `ns.__addon_slots` (never persisted).
+set_slot : String -> a ->{} Unit
+foreign set_slot from inline "wow_set_slot"
+  arity 2
+
+/// Maps a generated Lua `<chunk>:<line>` pair back to `<flick-file>:<line>`.
+map_location : String -> Int ->{} String
+foreign map_location from inline "wow_map_location"
+  arity 2
+
+/// Rewrites every generated `.lua:<line>` occurrence in `text` to its Flick
+/// source path and line number without `debug.getinfo` or `io`.
+rewrite_traceback : String ->{} String
+foreign rewrite_traceback from inline "wow_rewrite_tb"
+  arity 1
+
+/// Runs `action ()` under the addon's embedded source-map `xpcall` guard.
+/// Returns `Ok value` on success or `Err mapped_error` with Flick locations.
+guard_call : (Unit ->{} a) ->{} Result String a
+foreign guard_call from inline "wow_guard_call"
+  arity 1
+  returns ok_err
+
+/// Raises a Lua error attributed to the Flick caller's line so `guard_call`
+/// and `rewrite_traceback` report the exact Flick source file and line.
+raise_mapped : String ->{} a
+foreign raise_mapped from inline "wow_raise_mapped"
+  arity 1

@@ -1,0 +1,5 @@
+chain:220
+closures:10,20,13
+scope:a,b,fin2,fin1
+rec:55
+caller:ok:30|err:boom

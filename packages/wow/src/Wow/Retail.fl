@@ -1,0 +1,24 @@
+/// World of Warcraft Retail (Midnight 12.1.5.70961, interface 120105)
+/// flavor-specific bindings.
+///
+/// Using this module on `lua/wow-forever` or `lua/love` fails predictably via
+/// `@when "lua && wow-retail"`.
+@when "lua && wow-retail"
+module Wow.Retail exposing (
+  build_version,
+  can_cursor_go_in_slot,
+  interface_version,
+)
+
+/// Pinned WoW Retail `.toc` interface version.
+interface_version : Int
+let interface_version = 120105
+
+/// Pinned WoW Retail client build string.
+build_version : String
+let build_version = "12.1.5.70961"
+
+/// Retail-only paperdoll query (`C_PaperDollInfo.CanCursorCanGoInSlot`).
+can_cursor_go_in_slot : Int ->{} Bool
+foreign can_cursor_go_in_slot from global "C_PaperDollInfo.CanCursorCanGoInSlot"
+  arity 1

@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+  "tools/component-build",
+  "backends/lua",
+  "tests",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/bondiano/flick-lua"
+rust-version = "1.100"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+absolute_paths = "warn"
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+module_name_repetitions = "allow"
+assert_is_empty = "allow"
+
+[workspace.dependencies]
+flick-backend = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", features = ["session"] }
+flick-backend-support = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", default-features = false, features = ["typed-ir"] }
+flick-ffi = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", default-features = false }
+flick-ir = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", features = ["cbor"] }
+flick-pretty = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0" }
+serde_json = "1.0.154"
+toml = "1.1.8"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.e2e]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+debug-assertions = true
+overflow-checks = true
+incremental = true

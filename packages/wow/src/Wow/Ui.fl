@@ -1,0 +1,55 @@
+/// Small combat-safe status panel UI helper built over `Wow.Frame` and
+/// `Wow.Security`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Ui exposing (
+  StatusPanel,
+  create_status_panel,
+  is_visible,
+  read_status_text,
+  set_status_text,
+  set_visible_safe,
+)
+
+import Wow.Frame
+import Wow.Security
+
+/// Status window handle backed by a WoW `Frame` and two `FontString`s.
+type alias StatusPanel = {
+  frame : Wow.Frame.Frame
+  title : Wow.Frame.FontString
+  body : Wow.Frame.FontString
+}
+
+/// Creates a status panel anchored to `UIParent` with a title and body line.
+create_status_panel : String -> String -> Float -> Float ->{} StatusPanel
+let create_status_panel frame_name heading width height =
+  let parent = Wow.Frame.ui_parent ()
+  let frame = Wow.Frame.create_frame "Frame" (Some frame_name) (Some parent) None
+  Wow.Frame.set_size frame width height
+  Wow.Frame.set_point frame "CENTER" 0.0 0.0
+  let title = Wow.Frame.create_font_string frame None (Some "OVERLAY") (Some "GameFontNormal")
+  Wow.Frame.set_text title heading
+  let body = Wow.Frame.create_font_string frame None (Some "OVERLAY") (Some "GameFontHighlight")
+  Wow.Frame.set_text body ""
+  let panel = { frame = frame; title = title; body = body }
+  panel
+
+/// Updates the panel's body text.
+set_status_text : StatusPanel -> String ->{} Unit
+let set_status_text panel text = Wow.Frame.set_text panel.body text
+
+/// Reads the panel's current body text.
+read_status_text : StatusPanel ->{} String
+let read_status_text panel =
+  match Wow.Frame.get_text panel.body with
+  | Some text -> text
+  | None -> ""
+
+/// Returns whether the panel frame is currently shown.
+is_visible : StatusPanel ->{} Bool
+let is_visible panel = Wow.Frame.is_shown panel.frame
+
+/// Shows or hides `panel`, enforcing combat-lockdown guards on protected frames.
+set_visible_safe : StatusPanel -> Bool ->{; Wow.Security.CombatLockdownError} Unit
+let set_visible_safe panel visible =
+  if visible then Wow.Frame.show_safe panel.frame else Wow.Frame.hide_safe panel.frame

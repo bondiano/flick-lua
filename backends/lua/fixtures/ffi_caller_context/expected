@@ -1,0 +1,4 @@
+ok:120
+err:taint_barrier_triggered:clean=true
+combat:false:true:false
+trace:sec:12:t=false,sec:-2:t=false,clear,intr:t=false,check_combat,combat=true,check_combat,combat=false,check_combat

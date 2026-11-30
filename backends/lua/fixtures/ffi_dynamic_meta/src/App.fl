@@ -1,0 +1,140 @@
+module App exposing (main)
+
+type ProxyHandle
+type EqHandle
+
+foreign module inline """
+local orig_abs, orig_floor, orig_ceil = math.abs, math.floor, math.ceil
+local index_count = 0
+local eq_count = 0
+local eq_index_leaks = 0
+
+math.abs = function(x) return 100 + x end
+math.floor = function(x) return 400 + x end
+math.ceil = function(x) return 300 + x end
+
+local function patch_globals()
+  math.abs = function(x) return 200 + x end
+  math.floor = function(x) return 500 + x end
+  math.ceil = function(x) return 600 + x end
+end
+
+local function restore_globals()
+  math.abs, math.floor, math.ceil = orig_abs, orig_floor, orig_ceil
+end
+
+local proxy_mt = {
+  __index = function(self, key)
+    index_count = index_count + 1
+    if key == "readCount" then
+      return function(_)
+        return index_count
+      end
+    end
+    return nil
+  end,
+}
+
+local function make_proxy()
+  return setmetatable({}, proxy_mt)
+end
+
+local eq_mt = {
+  __eq = function(a, b)
+    eq_count = eq_count + 1
+    return rawget(a, "id") == rawget(b, "id")
+  end,
+  __index = function(_, _)
+    eq_index_leaks = eq_index_leaks + 1
+    return nil
+  end,
+}
+
+local function make_eq(id)
+  return setmetatable({ id = id }, eq_mt)
+end
+"""
+
+say : String ->{} Unit
+foreign say from global "print"
+  arity 1
+
+// Default (dynamic): must NEVER be captured or hoisted in debug or release.
+dyn_api : Int ->{} Int
+foreign dyn_api from global "math.abs"
+  arity 1
+
+// Explicit `lookup snapshot`: captured at chunk load in debug and release.
+snap_api : Int ->{} Int
+foreign snap_api from global "math.ceil"
+  arity 1
+  lookup snapshot
+
+// Explicit `lookup stable`: permits captured alias ONLY in release.
+stable_api : Int ->{} Int
+foreign stable_api from global "math.floor"
+  arity 1
+  lookup stable
+
+patch_globals : Unit ->{} Unit
+foreign patch_globals from inline "patch_globals"
+  arity 0
+
+restore_globals : Unit ->{} Unit
+foreign restore_globals from inline "restore_globals"
+  arity 0
+
+make_proxy : Unit ->{} ProxyHandle
+foreign make_proxy from inline "make_proxy"
+  arity 0
+
+proxy_read : ProxyHandle ->{} Int
+foreign proxy_read from global "readCount"
+  arity 1
+  this
+  metamethod observable
+
+get_index_count : Unit ->{} Int
+foreign get_index_count from inline "function() return index_count end"
+  arity 0
+
+make_eq : Int ->{} EqHandle
+foreign make_eq from inline "make_eq"
+  arity 1
+
+get_eq_count : Unit ->{} Int
+foreign get_eq_count from inline "function() return eq_count end"
+  arity 0
+
+get_eq_leaks : Unit ->{} Int
+foreign get_eq_leaks from inline "function() return eq_index_leaks end"
+  arity 0
+
+main : Unit ->{} Unit
+let main () =
+  let d1 = dyn_api 10
+  let s1 = snap_api 10
+  let st1 = stable_api 10
+  patch_globals ()
+  let d2 = dyn_api 10
+  let s2 = snap_api 10
+  let st2 = stable_api 10
+  let p = make_proxy ()
+  let i1 = proxy_read p
+  let i2 = proxy_read p
+  let i3 = proxy_read p
+  let ic = get_index_count ()
+  let h1 = make_eq 1
+  let h2 = make_eq 1
+  let h3 = make_eq 2
+  let eq1 = h1 == h2
+  let eq2 = h1 != h3
+  let _ = h2 == h3
+  let ec = get_eq_count ()
+  let el = get_eq_leaks ()
+  restore_globals ()
+  say ("dyn:" ++ show d1 ++ ":" ++ show d2)
+  say ("snap:" ++ show s1 ++ ":" ++ show s2)
+  say ("stable:" ++ show st1 ++ ":" ++ show st2)
+  say ("index:" ++ show i1 ++ ":" ++ show i2 ++ ":" ++ show i3 ++ ":" ++ show ic)
+  say ("eq:" ++ show eq1 ++ ":" ++ show eq2 ++ ":" ++ show ec ++ ":" ++ show el)

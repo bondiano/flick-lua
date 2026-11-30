@@ -1,0 +1,142 @@
+/// Reviewed LÖVE 11.5 `love.audio` and `love.sound` bindings.
+///
+/// Supports both asset-backed and procedural `SoundData` audio sources, active
+/// source counting, volume control, and explicit opaque handle release.
+@when "lua && love"
+module Love.Audio exposing (
+  SoundData,
+  Source,
+  new_sound_data,
+  set_sample,
+  get_sample_count,
+  new_source_from_file,
+  new_source_from_data,
+  play,
+  pause,
+  stop,
+  is_playing,
+  set_volume,
+  get_volume,
+  set_looping,
+  set_pitch,
+  seek,
+  active_source_count,
+  set_master_volume,
+  get_master_volume,
+  release_source,
+  release_sound_data,
+)
+
+/// Opaque LÖVE 11.5 `SoundData` (decoded PCM sample buffer).
+type SoundData
+
+/// Opaque LÖVE 11.5 `Source` (playable audio instance).
+type Source
+
+/// Allocates a PCM `SoundData` buffer (`samples`, `rate`, `bit_depth`, `channels`).
+new_sound_data : Int -> Int -> Int -> Int ->{} SoundData
+foreign new_sound_data from global "love.sound.newSoundData"
+  arity 4
+
+/// Writes a normalized sample (`-1.0..1.0`) at 0-based `index` in `data`.
+set_sample : SoundData -> Int -> Float ->{} Unit
+foreign set_sample from global "setSample"
+  arity 3
+  this
+
+/// Total number of sample frames stored in `data`.
+get_sample_count : SoundData ->{} Int
+foreign get_sample_count from global "getSampleCount"
+  arity 1
+  this
+
+/// Loads an audio `Source` from a case-correct asset path (`source_type`: `"static"` or `"stream"`).
+new_source_from_file : String -> String ->{} Source
+foreign new_source_from_file from global "love.audio.newSource"
+  arity 2
+
+/// Creates a playable audio `Source` backed by `data` (`source_type`: `"static"`).
+new_source_from_data : SoundData -> String ->{} Source
+foreign new_source_from_data from global "love.audio.newSource"
+  arity 2
+
+/// Starts or resumes playback of `source`.
+play : Source ->{} Bool
+foreign play from global "play"
+  arity 1
+  this
+
+/// Pauses playback of `source`.
+pause : Source ->{} Unit
+foreign pause from global "pause"
+  arity 1
+  this
+
+/// Stops playback of `source` and rewinds it to the start.
+stop : Source ->{} Unit
+foreign stop from global "stop"
+  arity 1
+  this
+
+/// Whether `source` is currently playing.
+is_playing : Source ->{} Bool
+foreign is_playing from global "isPlaying"
+  arity 1
+  this
+
+/// Sets playback volume for `source` (`0.0..1.0`).
+set_volume : Source -> Float ->{} Unit
+foreign set_volume from global "setVolume"
+  arity 2
+  this
+
+/// Gets playback volume for `source`.
+get_volume : Source ->{} Float
+foreign get_volume from global "getVolume"
+  arity 1
+  this
+
+/// Enables or disables looping on `source`.
+set_looping : Source -> Bool ->{} Unit
+foreign set_looping from global "setLooping"
+  arity 2
+  this
+
+/// Sets playback pitch multiplier for `source`.
+set_pitch : Source -> Float ->{} Unit
+foreign set_pitch from global "setPitch"
+  arity 2
+  this
+
+/// Seeks `source` to `offset_seconds`.
+seek : Source -> Float ->{} Unit
+foreign seek from global "seek"
+  arity 2
+  this
+
+/// Number of simultaneously playing audio sources across the LÖVE audio mixer.
+active_source_count : Unit ->{} Int
+foreign active_source_count from global "love.audio.getActiveSourceCount"
+  arity 0
+
+/// Sets the global master volume (`0.0..1.0`).
+set_master_volume : Float ->{} Unit
+foreign set_master_volume from global "love.audio.setVolume"
+  arity 1
+
+/// Gets the global master volume.
+get_master_volume : Unit ->{} Float
+foreign get_master_volume from global "love.audio.getVolume"
+  arity 0
+
+/// Releases a `Source` handle immediately.
+release_source : Source ->{} Unit
+foreign release_source from global "release"
+  arity 1
+  this
+
+/// Releases a `SoundData` handle immediately.
+release_sound_data : SoundData ->{} Unit
+foreign release_sound_data from global "release"
+  arity 1
+  this

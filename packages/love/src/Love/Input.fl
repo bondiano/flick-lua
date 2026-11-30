@@ -1,0 +1,69 @@
+/// Reviewed LÖVE 11.5 keyboard and mouse input bindings.
+///
+/// Main-thread contract: input polling reflects the event state pumped on the
+/// LÖVE main thread by `love.run`.
+@when "lua && love"
+module Love.Input exposing (
+  key_is_down,
+  scancode_is_down,
+  set_key_repeat,
+  has_key_repeat,
+  mouse_position,
+  mouse_x,
+  mouse_y,
+  mouse_is_down,
+  mouse_is_visible,
+  set_mouse_visible,
+)
+
+/// Whether the named keyboard key (e.g. `"left"`, `"right"`, `"space"`, `"p"`)
+/// is currently held down.
+key_is_down : String ->{} Bool
+foreign key_is_down from global "love.keyboard.isDown"
+  arity 1
+
+/// Whether the named physical scancode is currently held down.
+scancode_is_down : String ->{} Bool
+foreign scancode_is_down from global "love.keyboard.isScancodeDown"
+  arity 1
+
+/// Enables or disables repeated `love.keypressed` callbacks while a key is held.
+set_key_repeat : Bool ->{} Unit
+foreign set_key_repeat from global "love.keyboard.setKeyRepeat"
+  arity 1
+
+/// Whether key repeat is currently enabled.
+has_key_repeat : Unit ->{} Bool
+foreign has_key_repeat from global "love.keyboard.hasKeyRepeat"
+  arity 0
+
+/// Current mouse cursor `(x, y)` coordinates in window space.
+mouse_position : Unit ->{} (Float, Float)
+foreign mouse_position from global "love.mouse.getPosition"
+  arity 0
+  returns multi
+
+/// Current mouse cursor X coordinate.
+mouse_x : Unit ->{} Float
+foreign mouse_x from global "love.mouse.getX"
+  arity 0
+
+/// Current mouse cursor Y coordinate.
+mouse_y : Unit ->{} Float
+foreign mouse_y from global "love.mouse.getY"
+  arity 0
+
+/// Whether mouse button `button` (`1` primary, `2` secondary, `3` middle) is down.
+mouse_is_down : Int ->{} Bool
+foreign mouse_is_down from global "love.mouse.isDown"
+  arity 1
+
+/// Whether the OS mouse cursor is currently visible over the game window.
+mouse_is_visible : Unit ->{} Bool
+foreign mouse_is_visible from global "love.mouse.isVisible"
+  arity 0
+
+/// Shows or hides the OS mouse cursor over the game window.
+set_mouse_visible : Bool ->{} Unit
+foreign set_mouse_visible from global "love.mouse.setVisible"
+  arity 1

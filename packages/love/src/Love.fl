@@ -1,0 +1,40 @@
+/// Reviewed LÖVE 11.5 host package (`lua/love`, ABI `flick.lua-ffi@0.1.0`).
+///
+/// Pinned host profile: `love-11.5` (LÖVE 11.5 on LuaJIT 2.1, running on both
+/// `lua51` and `luajit` dialects, JIT-on and JIT-off).
+///
+/// Submodules:
+/// - `Love.App`: lifecycle callbacks (`load`, `update`, `draw`, `keypressed`,
+///   `resize`, `quit` with boolean veto), `love.run`, root/scene scopes.
+/// - `Love.Resource`: `Owned`, `Shared` (conservative refcounting), LIFO `Pool`.
+/// - `Love.Cache`: `ResourceCache` over `Shared` with alias-safe invalidation and opt-in `FrameGuard`.
+/// - `Love.Buffer`: mutable dense 1-based Lua buffers (`DenseBuffer` AoS and `Soa2D` SoA).
+/// - `Love.FfiBuffer`: opt-in `@when "lua && love && ffi"` `ByteData` + LuaJIT `ffi` buffer (`PackedSoa2D`).
+/// - `Love.Batch`: `QuadAtlas`, persistent `SpriteBatchBuffer`/`MeshBuffer` dirty invalidation, and draw ordering.
+/// - `Love.Graphics`: reviewed 11.5 graphics API + explicit context/capability checks.
+/// - `Love.Image`: CPU `ImageData` creation and pixel access.
+/// - `Love.Input`: keyboard and mouse queries.
+/// - `Love.Audio`: `SoundData` and `Source` playback/release.
+/// - `Love.Filesystem`: case-sensitive game & save filesystem (`returns nil_err`/`ok_err`).
+/// - `Love.Timer`, `Love.Window`, `Love.Event`: frame clock, window state, event queue.
+/// - `Love.Physics`: Box2D world and region-scoped `Contact (s : Region)` borrows.
+/// - `Love.SourceMap`: runtime VLQ source-map error formatter.
+@when "lua && love"
+module Love exposing (
+  api_version,
+  profile_id,
+  main_thread_contract,
+)
+
+/// Pinned LÖVE runtime version supported by this host package.
+api_version : String
+let api_version = "11.5"
+
+/// Pinned Lua backend profile identifier matching `backends/lua/profiles/love-11.5.toml`.
+profile_id : String
+let profile_id = "love-11.5"
+
+/// Explicit main-thread contract summary for LÖVE 11.5 modules.
+main_thread_contract : String
+let main_thread_contract =
+  "love.graphics, love.window, love.event, and love.run callbacks must execute on the LÖVE main thread"

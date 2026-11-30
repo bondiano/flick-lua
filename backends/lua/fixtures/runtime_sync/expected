@@ -1,0 +1,6 @@
+cold:0:1:2
+errors:outer:7:true:boom:caught:zap:true
+scope:body,rel:c,def_b:true,rel:a|failing,ensuring,def_y:false,rel:x,caught:9:recovered
+services:outer,inner,outer|layered:11:12
+foreign:ok:good|err:lua_host_boom
+sync_opt:sum=124750:coroutines=0

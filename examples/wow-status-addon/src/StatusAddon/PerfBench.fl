@@ -1,0 +1,522 @@
+/// Explicit WoW idle/burst performance benchmark scenarios, reentrancy/pool
+/// probes, retained-payload checks, and secret/protected UI compliance checks
+/// for `examples/wow-status-addon` (#842).
+module StatusAddon.PerfBench exposing (
+  cleanup_perf_harness,
+  read_perf_metrics,
+  run_reentrant_pool_probe,
+  run_secret_protected_probe,
+  setup_burst_baseline,
+  setup_burst_optimized,
+  setup_idle_baseline,
+  setup_idle_optimized,
+  trigger_coalesced_burst,
+)
+
+import Option
+import Ref
+import Wow.Batch
+import Wow.Client
+import Wow.Errors
+import Wow.Events
+import Wow.Frame
+import Wow.Perf
+import Wow.Pool
+import Wow.Security
+import Wow.Timer
+
+type alias PerfHarness = {
+  scenario : String
+  counters : Wow.Perf.PerfCounters
+  frame : Wow.Frame.Frame
+  label : Wow.Frame.FontString
+  text_cache : Ref (Option String)
+  bus : Option Wow.Events.EventBus
+  unit_bus : Option Wow.Events.UnitEventBus
+  sched : Option Wow.Batch.FrameScheduler
+  ticker : Option Wow.Timer.TimerHandle
+  bounded : Option Wow.Timer.BoundedTimer
+  coalescer : Option Wow.Timer.CoalescingTimer
+  latest : Option (Wow.Batch.LatestChannel String)
+  row_pool : Option (Wow.Pool.Pool Wow.Frame.Frame)
+  ordinary_events : Ref Int
+  ordinary_order : Ref String
+  visual_flushes : Ref Int
+  last_visual : Ref String
+}
+
+make_row_frame : Unit ->{} Wow.Frame.Frame
+let make_row_frame () = Wow.Frame.create_frame "Frame" None None None
+
+reset_row_frame : Wow.Frame.Frame ->{} Unit
+let reset_row_frame f =
+  Wow.Frame.clear_all_points f
+  Wow.Frame.hide f
+
+dispose_harness : PerfHarness ->{} Unit
+let dispose_harness h =
+  Wow.Frame.unregister_all_events h.frame
+  Wow.Frame.clear_on_event h.frame
+  Wow.Frame.clear_on_update h.frame
+  let _ =
+    match h.bus with
+    | Some b -> Wow.Events.dispose_bus b
+    | None -> ()
+  let _ =
+    match h.unit_bus with
+    | Some ub -> Wow.Events.dispose_unit_bus ub
+    | None -> ()
+  let _ =
+    match h.latest with
+    | Some ch -> Wow.Batch.dispose_latest ch
+    | None -> ()
+  let _ =
+    match h.sched with
+    | Some sc -> Wow.Batch.dispose_scheduler sc
+    | None -> ()
+  let _ =
+    match h.ticker with
+    | Some th -> Wow.Timer.cancel th
+    | None -> ()
+  let _ =
+    match h.bounded with
+    | Some bt -> Wow.Timer.cancel_bounded bt
+    | None -> ()
+  match h.coalescer with
+  | Some ct -> Wow.Timer.cancel_coalescing ct
+  | None -> ()
+
+cleanup_perf_harness : Unit ->{} Unit
+let cleanup_perf_harness () =
+  let cur : Option (Option PerfHarness) = Wow.Errors.get_slot "perf_harness"
+  let _ =
+    match cur with
+    | Some (Some h) -> dispose_harness h
+    | _ -> ()
+  let none_h : Option PerfHarness = None
+  Wow.Errors.set_slot "perf_harness" none_h
+
+store_harness : PerfHarness ->{} Unit
+let store_harness h =
+  cleanup_perf_harness ()
+  Wow.Errors.set_slot "perf_harness" (Some h)
+
+/// Naive idle baseline: broad `UNIT_HEALTH`, always-on `OnUpdate` polling,
+/// and an unbounded repeating ticker doing unconditional scans & widget writes.
+setup_idle_baseline : Unit ->{} String
+let setup_idle_baseline () =
+  let counters = Wow.Perf.create_counters ()
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let label = Wow.Frame.create_font_string frame None None None
+  let work () =
+    Wow.Perf.record_callback counters
+    Wow.Perf.record_scan counters
+    Wow.Frame.set_text label ("idle:" ++ Wow.Client.zone_text ())
+    Wow.Perf.record_widget_write counters
+  let _ = Wow.Frame.register_event frame "UNIT_HEALTH"
+  Wow.Frame.set_on_event frame (fun _ _ _ _ -> work ())
+  Wow.Frame.set_on_update frame (fun _ _ -> work ())
+  let ticker = Wow.Timer.new_ticker 0.1 work None
+  store_harness {
+    scenario = "idle_baseline"
+    counters = counters
+    frame = frame
+    label = label
+    text_cache = Ref.make None
+    bus = None
+    unit_bus = None
+    sched = None
+    ticker = Some ticker
+    bounded = None
+    coalescer = None
+    latest = None
+    row_pool = None
+    ordinary_events = Ref.make 0
+    ordinary_order = Ref.make ""
+    visual_flushes = Ref.make 0
+    last_visual = Ref.make ""
+  }
+  "ok:idle_baseline"
+
+/// Optimized idle setup: unit-filtered `RegisterUnitEvent`, disarmed
+/// `FrameScheduler` (`OnUpdate` = nil when idle), and coalescing timer.
+setup_idle_optimized : Unit ->{} String
+let setup_idle_optimized () =
+  let counters = Wow.Perf.create_counters ()
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let label = Wow.Frame.create_font_string frame None None None
+  let text_cache : Ref (Option String) = Ref.make None
+  let ub = Wow.Events.create_unit_bus ()
+  let sched = Wow.Batch.create_scheduler ()
+  let dirty =
+    Wow.Batch.create_dirty_flag sched (fun () ->
+      Wow.Perf.record_scan counters
+      let next = "idle:" ++ Wow.Client.zone_text ()
+      if Wow.Batch.write_text_if_changed label text_cache next then
+        Wow.Perf.record_widget_write counters
+      else
+        Wow.Perf.record_skipped_write counters
+    )
+  let _ =
+    Wow.Events.subscribe_unit ub "UNIT_HEALTH" "player" (fun _ _ _ ->
+      Wow.Perf.record_callback counters
+      Wow.Batch.mark_dirty dirty
+    )
+  let coalescer =
+    Wow.Timer.new_coalescing_timer 0.5 (fun () ->
+      Wow.Perf.record_callback counters
+      Wow.Batch.mark_dirty dirty
+    )
+  store_harness {
+    scenario = "idle_optimized"
+    counters = counters
+    frame = frame
+    label = label
+    text_cache = text_cache
+    bus = None
+    unit_bus = Some ub
+    sched = Some sched
+    ticker = None
+    bounded = None
+    coalescer = Some coalescer
+    latest = None
+    row_pool = None
+    ordinary_events = Ref.make 0
+    ordinary_order = Ref.make ""
+    visual_flushes = Ref.make 0
+    last_visual = Ref.make ""
+  }
+  "ok:idle_optimized:" ++ Wow.Events.unit_callback_api ub
+
+/// Naive burst baseline: broad `UNIT_HEALTH` + `BAG_UPDATE`, allocating a fresh
+/// row frame and calling `SetText` unconditionally on every single event.
+setup_burst_baseline : Unit ->{} String
+let setup_burst_baseline () =
+  let counters = Wow.Perf.create_counters ()
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let label = Wow.Frame.create_font_string frame None None None
+  let ordinary_events = Ref.make 0
+  let _ = Wow.Frame.register_event frame "UNIT_HEALTH"
+  let _ = Wow.Frame.register_event frame "BAG_UPDATE"
+  Wow.Frame.set_on_event frame (fun _ event a1 _ ->
+    Wow.Perf.record_callback counters
+    Wow.Perf.record_scan counters
+    let _ = make_row_frame ()
+    let arg = Option.with_default "" a1
+    if event == "BAG_UPDATE" then Ref.update ordinary_events (fun n -> n + 1)
+    Wow.Frame.set_text label (event ++ ":" ++ arg)
+    Wow.Perf.record_widget_write counters
+  )
+  store_harness {
+    scenario = "burst_baseline"
+    counters = counters
+    frame = frame
+    label = label
+    text_cache = Ref.make None
+    bus = None
+    unit_bus = None
+    sched = None
+    ticker = None
+    bounded = None
+    coalescer = None
+    latest = None
+    row_pool = None
+    ordinary_events = ordinary_events
+    ordinary_order = Ref.make ""
+    visual_flushes = Ref.make 0
+    last_visual = Ref.make ""
+  }
+  "ok:burst_baseline"
+
+wire_burst_subscribers :
+  Wow.Events.EventBus ->
+  Wow.Events.UnitEventBus ->
+  Wow.Perf.PerfCounters ->
+  Wow.Batch.LatestChannel String ->
+  Ref Int ->
+  Ref String ->{}
+  Unit
+let wire_burst_subscribers bus ub counters latest ordinary_events ordinary_order =
+  // Ordinary subscriber sees EVERY BAG_UPDATE synchronously in exact order.
+  let _ =
+    Wow.Events.subscribe bus "BAG_UPDATE" (fun _ a1 _ ->
+      let next_n = Ref.get ordinary_events + 1
+      Ref.set ordinary_events next_n
+      let tag = Option.with_default "" a1
+      if next_n <= 5 then
+        Ref.update ordinary_order (fun cur -> if cur == "" then tag else cur ++ "," ++ tag)
+    )
+  // Opt-in visual subscriber coalesces BAG_UPDATE bursts into latest-per-frame.
+  let _ =
+    Wow.Events.subscribe bus "BAG_UPDATE" (fun _ a1 _ ->
+      Wow.Perf.record_callback counters
+      let tag = Option.with_default "" a1
+      Wow.Batch.push_latest latest ("BAG_UPDATE:" ++ tag)
+    )
+  // Unit-filtered subscriber only wakes on player health updates.
+  let _ =
+    Wow.Events.subscribe_unit ub "UNIT_HEALTH" "player" (fun _ unit _ ->
+      Wow.Perf.record_callback counters
+      Wow.Batch.push_latest latest ("UNIT_HEALTH:" ++ unit)
+    )
+  ()
+
+/// Optimized burst setup combining `RegisterUnitEvent`, ordinary synchronous
+/// observation, opt-in `LatestChannel` coalescing, accessible change guard,
+/// and opt-in `Wow.Pool` row reuse.
+setup_burst_optimized : Unit ->{} String
+let setup_burst_optimized () =
+  let counters = Wow.Perf.create_counters ()
+  let frame = Wow.Frame.create_frame "Frame" None None None
+  let label = Wow.Frame.create_font_string frame None None None
+  let text_cache : Ref (Option String) = Ref.make None
+  let bus = Wow.Events.create_bus ()
+  let ub = Wow.Events.create_unit_bus ()
+  let sched = Wow.Batch.create_scheduler ()
+  let row_pool =
+    Wow.Pool.create_pool "rows" 4 Wow.Pool.ResetAndRecycle make_row_frame reset_row_frame
+  let ordinary_events = Ref.make 0
+  let ordinary_order = Ref.make ""
+  let visual_flushes = Ref.make 0
+  let last_visual = Ref.make ""
+  let latest =
+    Wow.Batch.create_latest sched (fun payload ->
+      Ref.update visual_flushes (fun n -> n + 1)
+      Ref.set last_visual payload
+      Wow.Perf.record_scan counters
+      let _ =
+        try
+          scope {
+            let lease = Wow.Pool.acquire_scoped row_pool
+            let _ = Wow.Pool.lease_value lease
+            ()
+          }
+        with
+        | Wow.Pool.CapacityExhausted _ -> ()
+      if Wow.Batch.write_text_if_changed label text_cache payload then
+        Wow.Perf.record_widget_write counters
+      else
+        Wow.Perf.record_skipped_write counters
+    )
+  wire_burst_subscribers bus ub counters latest ordinary_events ordinary_order
+  let coalescer = Wow.Timer.new_coalescing_timer 0.2 (fun () -> Wow.Batch.flush_latest_now latest)
+  store_harness {
+    scenario = "burst_optimized"
+    counters = counters
+    frame = frame
+    label = label
+    text_cache = text_cache
+    bus = Some bus
+    unit_bus = Some ub
+    sched = Some sched
+    ticker = None
+    bounded = None
+    coalescer = Some coalescer
+    latest = Some latest
+    row_pool = Some row_pool
+    ordinary_events = ordinary_events
+    ordinary_order = ordinary_order
+    visual_flushes = visual_flushes
+    last_visual = last_visual
+  }
+  "ok:burst_optimized"
+
+/// Triggers the coalescing timer `count` times rapidly (only 1 host timer armed).
+trigger_coalesced_burst : Int ->{} String
+let trigger_coalesced_burst count =
+  let cur : Option (Option PerfHarness) = Wow.Errors.get_slot "perf_harness"
+  match cur with
+  | Some (Some h) ->
+    match h.coalescer with
+    | Some ct ->
+      loop : Int -> Int ->{} Int
+      let rec loop i armed =
+        if i <= 0 then
+          armed
+        else
+          let added = if Wow.Timer.trigger_coalescing ct then 1 else 0
+          loop (i - 1) (armed + added)
+      let armed = loop count 0
+      "armed=" ++ show armed ++ ",dropped=" ++ show (Wow.Timer.coalescing_dropped_count ct)
+    | None -> "no_coalescer"
+  | _ -> "no_harness"
+
+/// Reads structured counters for the active performance harness.
+read_perf_metrics : Unit ->{} String
+let read_perf_metrics () =
+  let cur : Option (Option PerfHarness) = Wow.Errors.get_slot "perf_harness"
+  match cur with
+  | Some (Some h) ->
+    let snap = Wow.Perf.snapshot_counters h.counters
+    let armed =
+      match h.sched with
+      | Some sc -> Wow.Batch.scheduler_is_armed sc
+      | None -> false
+    let (p_created, p_recycled) =
+      match h.row_pool with
+      | Some rp ->
+        let st = Wow.Pool.pool_stats rp
+        (st.created, st.recycled)
+      | None -> (0, 0)
+    ("kind="
+      ++ h.scenario
+      ++ "|callbacks="
+      ++ show snap.callbacks
+      ++ "|scans="
+      ++ show snap.scans
+      ++ "|writes="
+      ++ show snap.widget_writes
+      ++ "|skipped="
+      ++ show snap.skipped_writes
+      ++ "|ordinary="
+      ++ show (Ref.get h.ordinary_events)
+      ++ "|order="
+      ++ Ref.get h.ordinary_order
+      ++ "|flushes="
+      ++ show (Ref.get h.visual_flushes)
+      ++ "|last="
+      ++ Ref.get h.last_visual
+      ++ "|armed="
+      ++ show armed
+      ++ "|pool_created="
+      ++ show p_created
+      ++ "|pool_recycled="
+      ++ show p_recycled)
+  | _ -> "none"
+
+run_toggle_cycles : Wow.Events.UnitEventBus -> Wow.Pool.Pool Wow.Frame.Frame -> Int ->{} Unit
+let rec run_toggle_cycles ub pool n =
+  if n <= 0 then
+    ()
+  else
+    let _ =
+      try
+        scope {
+          let _ = Wow.Events.subscribe_unit_scoped ub "UNIT_HEALTH" "player" (fun _ _ _ -> ())
+          let _ = Wow.Pool.acquire_scoped pool
+          let _ = Wow.Timer.new_bounded_ticker_scoped 0.05 0.2 (Some 3) (fun () -> ())
+          ()
+        }
+      with
+      | Wow.Pool.CapacityExhausted _ -> ()
+    run_toggle_cycles ub pool (n - 1)
+
+probe_scratch_reentrancy : Unit ->{} String
+let probe_scratch_reentrancy () =
+  let sp_fresh =
+    Wow.Pool.create_scratch_pool
+      "scratch_fresh"
+      Wow.Pool.AllocateFresh
+      (fun () -> Ref.make "clean")
+      (fun cell -> Ref.set cell "clean")
+  let fresh_out =
+    try
+      Wow.Pool.with_scratch sp_fresh (fun outer ->
+        Ref.set outer "outer_v1"
+        let inner_seen =
+          Wow.Pool.with_scratch sp_fresh (fun inner ->
+            Ref.set inner "inner_v2"
+            Ref.get inner
+          )
+        Ref.get outer ++ "+" ++ inner_seen
+      )
+    with
+    | Wow.Pool.ReentrantBorrow msg -> "err:" ++ msg
+  let sf_stats = Wow.Pool.scratch_stats sp_fresh
+  let sp_reject =
+    Wow.Pool.create_scratch_pool
+      "scratch_reject"
+      Wow.Pool.RejectReentrant
+      (fun () -> Ref.make 0)
+      (fun cell -> Ref.set cell 0)
+  let reject_out =
+    try
+      Wow.Pool.with_scratch sp_reject (fun outer ->
+        Ref.set outer 42
+        let nested =
+          try Wow.Pool.with_scratch sp_reject (fun _ -> "unexpected") with
+          | Wow.Pool.ReentrantBorrow _ -> "rejected"
+        nested ++ ":" ++ show (Ref.get outer)
+      )
+    with
+    | Wow.Pool.ReentrantBorrow _ -> "outer_err"
+  "fresh="
+    ++ fresh_out
+    ++ "|fresh_reent="
+    ++ show sf_stats.fresh_reentrant
+    ++ "|reject="
+    ++ reject_out
+
+/// Verifies nested/reentrant scratch pools, retained payloads, and 10x repeated
+/// scope toggles leaving zero leaked listeners/leases/timers.
+run_reentrant_pool_probe : Unit ->{} String
+let run_reentrant_pool_probe () =
+  let scratch_part = probe_scratch_reentrancy ()
+  let sched = Wow.Batch.create_scheduler ()
+  let retained : Ref (List String) = Ref.make []
+  let ch = Wow.Batch.create_latest sched (fun p -> Ref.update retained (fun xs -> xs ++ [p]))
+  Wow.Batch.push_latest ch "p1"
+  Wow.Batch.push_latest ch "p2"
+  Wow.Batch.flush_scheduler_now sched
+  Wow.Batch.push_latest ch "p3"
+  Wow.Batch.flush_scheduler_now sched
+  let retained_str =
+    match Ref.get retained with
+    | [a, b] -> a ++ "," ++ b
+    | _ -> "bad"
+  Wow.Batch.dispose_latest ch
+  Wow.Batch.dispose_scheduler sched
+  let ub = Wow.Events.create_unit_bus ()
+  let pool =
+    Wow.Pool.create_pool "toggle_pool" 2 Wow.Pool.ResetAndRecycle make_row_frame reset_row_frame
+  run_toggle_cycles ub pool 10
+  let p_stats = Wow.Pool.pool_stats pool
+  let leaked_listeners = Wow.Events.active_unit_listener_count ub
+  Wow.Events.dispose_unit_bus ub
+  (scratch_part
+    ++ "|retained="
+    ++ retained_str
+    ++ "|toggle_in_use="
+    ++ show p_stats.in_use
+    ++ "|toggle_created="
+    ++ show p_stats.created
+    ++ "|toggle_recycled="
+    ++ show p_stats.recycled
+    ++ "|toggle_leaked="
+    ++ show leaked_listeners)
+
+/// Verifies combat-safe change-guarded visibility and secret-value compliance
+/// (secret payloads stay wrapped with zero automatic equality checks).
+run_secret_protected_probe : Unit ->{} String
+let run_secret_protected_probe () =
+  let existing : Option Wow.Frame.Frame = Wow.Errors.get_slot "perf_protected_frame"
+  let frame =
+    match existing with
+    | Some f -> f
+    | None ->
+      let f = Wow.Frame.create_frame "Frame" (Some "FlickPerfProtectedFrame") None None
+      Wow.Errors.set_slot "perf_protected_frame" f
+      f
+  let fs = Wow.Frame.create_font_string frame None None None
+  let vis_cache : Ref (Option Bool) = Ref.make None
+  let txt_cache : Ref (Option String) = Ref.make None
+  let vis_res =
+    try
+      let w1 = Wow.Batch.write_visible_if_changed frame vis_cache true
+      let w2 = Wow.Batch.write_visible_if_changed frame vis_cache true
+      "vis:" ++ show w1 ++ "," ++ show w2
+    with
+    | Wow.Security.CombatLockdownError msg -> "blocked:" ++ msg
+  let secret_res =
+    let (raw_name, _) = Wow.Client.unit_name_secret "player"
+    if Wow.Security.is_secret_handle raw_name then
+      "secret_preserved"
+    else
+      try
+        let plain = Wow.Security.unwrap_accessible_string "player" raw_name
+        let t1 = Wow.Batch.write_text_if_changed fs txt_cache plain
+        let t2 = Wow.Batch.write_text_if_changed fs txt_cache plain
+        "plain:" ++ plain ++ ":" ++ show t1 ++ "," ++ show t2
+      with
+      | Wow.Security.SecretAccessError msg -> "secret_err:" ++ msg
+  vis_res ++ "|" ++ secret_res

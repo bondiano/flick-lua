@@ -1,0 +1,127 @@
+/// Versioned SavedVariables schema (`v1 -> v2`) for `FlickStatusDB`.
+module StatusAddon.Settings exposing (
+  Settings,
+  current_schema_version,
+  db_global_name,
+  default_settings,
+  load_settings,
+  save_settings,
+)
+
+import Wow.SavedVars
+
+/// Global table name declared in `## SavedVariables: FlickStatusDB`.
+db_global_name : String
+let db_global_name = "FlickStatusDB"
+
+/// Current SavedVariables schema version.
+current_schema_version : Int
+let current_schema_version = 2
+
+/// Plain settings model persisted in `FlickStatusDB`.
+type alias Settings = {
+  enabled : Bool
+  show_zone : Bool
+  alert_threshold : Int
+  title_prefix : String
+}
+
+default_settings : Settings
+let default_settings = {
+  enabled = true
+  show_zone = true
+  alert_threshold = 3
+  title_prefix = "Flick"
+}
+
+encode_settings : Settings -> List (String, Wow.SavedVars.SavedValue)
+let encode_settings s = [
+  ("enabled", Wow.SavedVars.SavedBool s.enabled),
+  ("show_zone", Wow.SavedVars.SavedBool s.show_zone),
+  ("alert_threshold", Wow.SavedVars.SavedInt s.alert_threshold),
+  ("title_prefix", Wow.SavedVars.SavedString s.title_prefix),
+]
+
+read_bool_field : String -> Wow.SavedVars.SavedValue -> Result String Bool
+let read_bool_field name root =
+  match Wow.SavedVars.decode_field name root with
+  | Err e -> Err e
+  | Ok v -> Wow.SavedVars.decode_bool v
+
+read_int_field : String -> Wow.SavedVars.SavedValue -> Result String Int
+let read_int_field name root =
+  match Wow.SavedVars.decode_field name root with
+  | Err e -> Err e
+  | Ok v -> Wow.SavedVars.decode_int v
+
+read_string_field : String -> Wow.SavedVars.SavedValue -> Result String String
+let read_string_field name root =
+  match Wow.SavedVars.decode_field name root with
+  | Err e -> Err e
+  | Ok v -> Wow.SavedVars.decode_string v
+
+decode_settings : Wow.SavedVars.SavedValue -> Result String Settings
+let decode_settings root =
+  match read_bool_field "enabled" root with
+  | Err e -> Err e
+  | Ok enabled ->
+    match read_bool_field "show_zone" root with
+    | Err e -> Err e
+    | Ok show_zone ->
+      match read_int_field "alert_threshold" root with
+      | Err e -> Err e
+      | Ok alert_threshold ->
+        match read_string_field "title_prefix" root with
+        | Err e -> Err e
+        | Ok title_prefix ->
+          Ok {
+            enabled = enabled
+            show_zone = show_zone
+            alert_threshold = alert_threshold
+            title_prefix = title_prefix
+          }
+
+/// Migrates v1 (`{ schema_version = 1, enabled, prefix }`) -> v2
+/// (`{ schema_version = 2, enabled, show_zone, alert_threshold, title_prefix }`).
+migrate_step : Int -> Wow.SavedVars.SavedValue -> Result String Wow.SavedVars.SavedValue
+let migrate_step version root =
+  if version == 1 then
+    let enabled =
+      match Wow.SavedVars.decode_field "enabled" root with
+      | Ok v ->
+        match Wow.SavedVars.decode_bool v with
+        | Ok b -> b
+        | Err _ -> true
+      | Err _ -> true
+    let prefix =
+      match Wow.SavedVars.decode_field "prefix" root with
+      | Ok v ->
+        match Wow.SavedVars.decode_string v with
+        | Ok s -> s
+        | Err _ -> "Flick"
+      | Err _ -> "Flick"
+    Ok
+      (Wow.SavedVars.SavedObject [
+        ("schema_version", Wow.SavedVars.SavedInt 2),
+        ("enabled", Wow.SavedVars.SavedBool enabled),
+        ("show_zone", Wow.SavedVars.SavedBool true),
+        ("alert_threshold", Wow.SavedVars.SavedInt 3),
+        ("title_prefix", Wow.SavedVars.SavedString prefix),
+      ])
+  else
+    Err ("unsupported SavedVariables schema version: " ++ show version)
+
+/// Loads `FlickStatusDB` and migrates older schemas up to v2.
+load_settings : Unit ->{} Result Wow.SavedVars.SavedVarError (Wow.SavedVars.LoadedState Settings)
+let load_settings () =
+  Wow.SavedVars.load_and_migrate
+    db_global_name
+    current_schema_version
+    migrate_step
+    decode_settings
+    default_settings
+
+/// Saves `settings` to `FlickStatusDB` as a plain schema-v2 Lua table.
+save_settings : Settings ->{} Result Wow.SavedVars.SavedVarError Unit
+let save_settings settings =
+  Wow.SavedVars.save_versioned db_global_name current_schema_version encode_settings settings
