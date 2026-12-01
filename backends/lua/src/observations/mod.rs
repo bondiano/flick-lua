@@ -11,6 +11,7 @@ mod validate;
 use flick_ir::{AdapterArg, Binding, Foreign};
 pub(crate) use schema::{CallerContext, CombatPolicy, LookupMode, MetamethodMode, ReentrancyMode};
 
+use crate::value_abi;
 pub(crate) use validate::{validate_foreign, validate_intrinsic_uses};
 
 /// Parsed observation contract of one `Foreign` item on `flick/lua`.
@@ -124,7 +125,9 @@ impl LuaObservations {
     /// alias for a global host binding (never for dynamic, caller-sensitive,
     /// combat-guarded, or explicitly metamethod-observable bindings).
     pub(crate) fn permits_captured_alias(&self, foreign: &Foreign, release: bool) -> bool {
-        if !matches!(foreign.binding, Binding::Global { .. }) || foreign.adapter.has_word("this") {
+        if !matches!(foreign.binding, Binding::Global { .. })
+            || value_abi::is_method_call(&foreign.adapter)
+        {
             return false;
         }
         if self.caller != CallerContext::Normal

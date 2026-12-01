@@ -124,6 +124,9 @@ end
 function K.from_nil_err(packed, ok_conv, err_conv)
   if packed.n == 0 or packed[1] == nil then
     local e = packed[2]
+    if e == nil and packed.n > 2 then
+      e = packed[packed.n]
+    end
     if err_conv then
       e = err_conv(e)
     end
@@ -144,6 +147,9 @@ end
 function K.from_ok_err(packed, ok_conv, err_conv)
   if not packed[1] then
     local e = packed[2]
+    if e == nil and packed.n > 2 then
+      e = packed[packed.n]
+    end
     if err_conv then
       e = err_conv(e)
     end

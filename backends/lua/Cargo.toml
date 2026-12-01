@@ -27,6 +27,6 @@ flick-backend.workspace = true
 flick-backend-support.workspace = true
 flick-ir.workspace = true
 flick-pretty.workspace = true
-
-[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true

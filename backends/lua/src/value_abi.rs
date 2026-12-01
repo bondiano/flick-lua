@@ -248,6 +248,11 @@ pub(crate) fn type_form_attributes() -> Vec<TypeFormAttribute> {
     }]
 }
 
+/// Whether `adapter` marks parameter 0 as a Lua `:` method receiver (`this` or `method`).
+pub(crate) fn is_method_call(adapter: &flick_ir::Adapter) -> bool {
+    adapter.has_word("this") || adapter.has_word("method")
+}
+
 /// Lua-specific foreign metadata adapter words declared in `Descriptor.foreign_adapters`.
 pub(crate) fn adapters() -> Vec<AdapterWord> {
     let mut words = vec![
@@ -256,6 +261,12 @@ pub(crate) fn adapters() -> Vec<AdapterWord> {
             args: vec![],
             repeatable: false,
             doc: "First parameter is the receiver of a Lua colon method call (`recv:method(args…)`), evaluated once and passed as `self`.".into(),
+        },
+        AdapterWord {
+            name: "method".into(),
+            args: vec![],
+            repeatable: false,
+            doc: "Lua colon method call adapter (`recv:method(args…)`): evaluates parameter 0 once and passes it as `self`.".into(),
         },
         AdapterWord {
             name: "variadic".into(),
@@ -275,6 +286,12 @@ pub(crate) fn adapters() -> Vec<AdapterWord> {
             }],
             repeatable: false,
             doc: "Multi-return FFI result convention: `multi` (fixed tuple via `select('#', ...)`), `nil_err` (`(val…, err)` like `love.filesystem.read`), or `ok_err` (`(ok, val_or_err)` like `pcall`).".into(),
+        },
+        AdapterWord {
+            name: "yields".into(),
+            args: vec![],
+            repeatable: false,
+            doc: "Host call yields the running Lua/Luau/LuaJIT coroutine directly (`task.wait`, `ngx.sleep`); requires `{Async}` and a suspension-capable host profile.".into(),
         },
     ];
     words.extend(observation_adapters());

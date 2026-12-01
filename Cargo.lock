@@ -139,6 +139,8 @@ dependencies = [
  "flick-backend-support",
  "flick-ir",
  "flick-pretty",
+ "serde",
+ "serde_json",
  "toml",
 ]
 

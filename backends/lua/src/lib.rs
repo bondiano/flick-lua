@@ -6,6 +6,7 @@
 mod check;
 mod emit;
 mod exports;
+pub(crate) mod ffi;
 mod kernel;
 mod observations;
 pub(crate) mod opt;
@@ -20,7 +21,7 @@ use flick_backend::{
     Backend, BackendId, BuildRequest, BuildResult, CHECK_TARGET_CAPABILITY, Capability, Descriptor,
     Diagnostic, Environment, Inputs, Launch, LaunchKind, Mode, NamedRange, OptionDescriptor,
     Parameter, Profile, Severity, Span, TagAxis, TargetSupport, Toolchain, ValueKind, Verb,
-    VersionRange,
+    VersionRange, command as backend_cmd,
 };
 
 use profiles::PROFILES;
@@ -129,6 +130,13 @@ fn lua_options() -> Vec<OptionDescriptor> {
             "library",
             &["library"],
             "Artifact kind: a host library (library), which World of Warcraft or LÖVE loads and calls.",
+        ),
+        option(
+            "custom-host",
+            ValueKind::Flag,
+            "false",
+            &[],
+            "Allow a custom `[host]` environment outside built-in LÖVE/WoW profiles using the selected dialect's VM profile.",
         ),
     ];
     options.extend(wow_options());
@@ -414,6 +422,17 @@ impl Backend for Lua {
             launches,
             diagnostics: vec![],
         })
+    }
+
+    fn commands(&self) -> Vec<backend_cmd::Descriptor> {
+        ffi::descriptors()
+    }
+
+    fn run(
+        &self,
+        invocation: &backend_cmd::Invocation,
+    ) -> Result<backend_cmd::Plan, Vec<backend_cmd::Diagnostic>> {
+        ffi::run(invocation)
     }
 }
 

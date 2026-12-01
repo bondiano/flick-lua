@@ -396,7 +396,7 @@ pub(crate) fn build_with_plan(
     let sync = SyncAnalysis::analyze_reached(program, &kernel::table(), Some(reached));
     let love_opts: LoveBundleOptions = love_bundle::parse_options(request)?;
     let valid_exports = exports::validate(program, request, &sync)?;
-    let profile = profiles::find(&request.target.environment.platform);
+    let profile = profiles::resolve(request);
     let wow_opts = if profile.is_some_and(profiles::HostProfile::is_wow) {
         Some(wow::parse_wow_options(request)?)
     } else {
