@@ -1,0 +1,11 @@
+# Modules of portable-ui, in dependency order.
+Mvu.Style
+Mvu.Host
+Mvu.Store
+Mvu.Sub
+Mvu.Tree
+Mvu.Bindings
+Mvu.Reconcile
+Mvu
+Mvu.Web
+Mvu.TestHost

@@ -34,7 +34,7 @@ feature-test:
 # Run workspace Rust unit/integration tests and all Node.js unit suites.
 unit:
     cargo test --workspace
-    node --test tools/backend-package/*.test.mjs tools/style/*.test.mjs tools/perf/*.test.mjs tools/perf/lua/*.test.mjs backends/lua/conformance/lib.test.mjs
+    node --test tools/backend-package/*.test.mjs tools/style/*.test.mjs tools/perf/*.test.mjs tools/perf/lua/*.test.mjs tools/wow-sim/*.test.mjs backends/lua/conformance/lib.test.mjs
 
 # Run workspace unit suites and minimal-feature tests.
 test: unit feature-test
@@ -64,6 +64,10 @@ check-component: lua-component
 # Check `.fl` formatting across packages, examples, workloads, and fixtures, and verify `packages/love` and `packages/wow` pack cleanly.
 check-fl flick_bin=flick:
     node tools/style/check-fl.mjs "{{flick_bin}}"
+
+# Build pinned headless `bondiano/wow-ui-sim` binaries and sync Blizzard UI / DB2 caches for `wow-retail` and `wow-forever`.
+setup-wow-sim *profiles="":
+    node tools/wow-sim/setup.mjs {{profiles}}
 
 # Run host behavioral probes and global API snapshot checks across Lua 5.1.5, LuaJIT 2.1, LÖVE 11.5, and WoW profiles.
 lua-probes:

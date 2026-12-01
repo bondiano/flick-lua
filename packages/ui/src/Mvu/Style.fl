@@ -1,0 +1,121 @@
+/// Portable layout and visual style tokens mapped by each UI host to native
+/// anchors, dimensions, fonts, and colors.
+module Mvu.Style exposing (
+  Align(..),
+  ColorToken(..),
+  Direction(..),
+  FontToken(..),
+  LayoutProps,
+  Size(..),
+  Space(..),
+  TextStyle,
+  color_rgba,
+  default_layout,
+  default_text_style,
+  font_object_name,
+  size_pixels,
+  space_pixels,
+)
+
+/// Stack axis direction for container elements.
+type Direction = Vertical | Horizontal
+
+/// Spacing token for container gaps and padding.
+type Space = SpaceNone | SpaceXs | SpaceSm | SpaceMd | SpaceLg | SpaceXl | SpacePx Float
+
+/// Dimension token for element width and height.
+type Size = SizeAuto | SizeSm | SizeMd | SizeLg | SizeFull | SizePx Float
+
+/// Cross-axis alignment inside `stack` and `row` containers.
+type Align = AlignStart | AlignCenter | AlignEnd | AlignStretch
+
+/// Semantic typography token mapped to host font objects.
+type FontToken = FontNormal | FontHighlight | FontSmall | FontLarge | FontHeader | FontCustom String
+
+/// Semantic color token mapped to RGBA channels `(r, g, b, a)` in `[0.0, 1.0]`.
+type ColorToken =
+  | ColorDefault
+  | ColorPrimary
+  | ColorMuted
+  | ColorSuccess
+  | ColorWarning
+  | ColorDanger
+  | ColorRgba Float Float Float Float
+
+/// Portable container layout configuration.
+type alias LayoutProps = {
+  gap : Space
+  padding : Space
+  width : Size
+  height : Size
+  align : Align
+}
+
+/// Portable typography style configuration for text elements.
+type alias TextStyle = {
+  font : FontToken
+  color : ColorToken
+}
+
+/// Default container layout (`0` gap/padding, automatic sizing, start-aligned).
+default_layout : LayoutProps
+let default_layout = {
+  gap = SpaceNone
+  padding = SpaceNone
+  width = SizeAuto
+  height = SizeAuto
+  align = AlignStart
+}
+
+/// Default text style (`FontNormal` + `ColorDefault`).
+default_text_style : TextStyle
+let default_text_style = {
+  font = FontNormal
+  color = ColorDefault
+}
+
+/// Resolves a `Space` token to logical UI units/pixels.
+space_pixels : Space -> Float
+let space_pixels token =
+  match token with
+  | SpaceNone -> 0.0
+  | SpaceXs -> 4.0
+  | SpaceSm -> 8.0
+  | SpaceMd -> 12.0
+  | SpaceLg -> 16.0
+  | SpaceXl -> 24.0
+  | SpacePx px -> if px < 0.0 then 0.0 else px
+
+/// Resolves a `Size` token to explicit pixels when fixed, or `None` for automatic/stretch sizing.
+size_pixels : Size -> Option Float
+let size_pixels token =
+  match token with
+  | SizeAuto -> None
+  | SizeFull -> None
+  | SizeSm -> Some 80.0
+  | SizeMd -> Some 160.0
+  | SizeLg -> Some 260.0
+  | SizePx px -> Some (if px < 0.0 then 0.0 else px)
+
+/// Maps a `FontToken` to its canonical WoW/host font object identifier.
+font_object_name : FontToken -> String
+let font_object_name token =
+  match token with
+  | FontNormal -> "GameFontNormal"
+  | FontHighlight -> "GameFontHighlight"
+  | FontSmall -> "GameFontNormalSmall"
+  | FontLarge -> "GameFontNormalLarge"
+  | FontHeader -> "GameFontNormalHuge"
+  | FontCustom name -> name
+
+/// Resolves a `ColorToken` to normalized `(r, g, b, a)` channels.
+color_rgba : ColorToken -> (Float, Float, Float, Float)
+let color_rgba token =
+  match token with
+  | ColorDefault -> (1.0, 0.82, 0.0, 1.0)
+  | ColorPrimary -> (1.0, 1.0, 1.0, 1.0)
+  | ColorMuted -> (0.62, 0.62, 0.62, 1.0)
+  | ColorSuccess -> (0.12, 0.88, 0.32, 1.0)
+  | ColorWarning -> (1.0, 0.72, 0.12, 1.0)
+  | ColorDanger -> (0.95, 0.25, 0.25, 1.0)
+  | ColorRgba r g b a -> (r, g, b, a)

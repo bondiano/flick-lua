@@ -1,0 +1,125 @@
+/// Shared MVU state store (`Model` + `Msg` + `update`) with scoped lifecycle,
+/// subscriber notifications, and idempotent teardown.
+module Mvu.Store exposing (
+  Store,
+  close,
+  create,
+  create_scoped,
+  is_closed,
+  read,
+  send,
+  subscribe,
+  version,
+)
+
+import List
+import Ref
+import Scope
+
+type alias StoreListener model = {
+  id : Int
+  active : Ref Bool
+  notify : model ->{} Unit
+}
+
+/// Shared state store mutated exclusively by sending `msg` values through `update`.
+type alias Store model msg = {
+  state : Ref model
+  update : model -> msg ->{} model
+  closed : Ref Bool
+  ver : Ref Int
+  next_id : Ref Int
+  listeners : Ref (List (StoreListener model))
+}
+
+notify_listeners : model -> List (StoreListener model) ->{} Unit
+let rec notify_listeners value entries =
+  match entries with
+  | [] -> ()
+  | [entry, ...rest] ->
+    if Ref.get entry.active then entry.notify value
+    notify_listeners value rest
+
+compact_listeners : List (StoreListener model) ->{} List (StoreListener model)
+let rec compact_listeners entries =
+  match entries with
+  | [] -> []
+  | [entry, ...rest] ->
+    let tail = compact_listeners rest
+    if Ref.get entry.active then [entry] ++ tail else tail
+
+deactivate_listeners : List (StoreListener model) ->{} Unit
+let rec deactivate_listeners entries =
+  match entries with
+  | [] -> ()
+  | [entry, ...rest] ->
+    Ref.set entry.active false
+    deactivate_listeners rest
+
+/// Creates an open `Store` with initial `init` state and `update` reducer.
+create : model -> (model -> msg ->{} model) ->{} Store model msg
+let create init update = {
+  state = Ref.make init
+  update = update
+  closed = Ref.make false
+  ver = Ref.make 0
+  next_id = Ref.make 0
+  listeners = Ref.make []
+}
+
+/// Creates a `Store` bound to the enclosing `Scope` so scope exit closes it once.
+create_scoped : model -> (model -> msg ->{} model) ->{Scope s} Store model msg
+let create_scoped init update =
+  let store = create init update
+  Scope.defer (fun _ -> close store)
+  store
+
+/// Reads the current store `Model` snapshot.
+read : Store model msg ->{} model
+let read store = Ref.get store.state
+
+/// Monotonic store revision incremented on every committed `send`.
+version : Store model msg ->{} Int
+let version store = Ref.get store.ver
+
+/// Returns `true` once `close` has been called on `store`.
+is_closed : Store model msg ->{} Bool
+let is_closed store = Ref.get store.closed
+
+/// Applies `msg` through `store.update` and notifies active subscribers in FIFO order.
+/// Sending to a closed store is a no-op.
+send : Store model msg -> msg ->{} Unit
+let send store msg =
+  if not (Ref.get store.closed) then
+    let next_state = store.update (Ref.get store.state) msg
+    Ref.set store.state next_state
+    Ref.update store.ver (fun n -> n + 1)
+    let snapshot = Ref.get store.listeners
+    notify_listeners next_state snapshot
+
+/// Registers `callback` on store updates and returns an idempotent disposer.
+subscribe : Store model msg -> (model ->{} Unit) ->{} (Unit ->{} Unit)
+let subscribe store callback =
+  if Ref.get store.closed then
+    fun () -> Ref.set store.closed true
+  else
+    let id = Ref.get store.next_id + 1
+    Ref.set store.next_id id
+    let entry = {
+      id = id
+      active = Ref.make true
+      notify = callback
+    }
+    Ref.update store.listeners (fun xs -> List.append xs [entry])
+    fun () ->
+      if Ref.get entry.active then
+        Ref.set entry.active false
+        Ref.set store.listeners (compact_listeners (Ref.get store.listeners))
+
+/// Closes `store` idempotently, detaching all subscribers and ignoring future `send`s.
+close : Store model msg ->{} Unit
+let close store =
+  if not (Ref.get store.closed) then
+    Ref.set store.closed true
+    deactivate_listeners (Ref.get store.listeners)
+    Ref.set store.listeners []

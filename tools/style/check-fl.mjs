@@ -72,16 +72,16 @@ function main(argv = process.argv.slice(2)) {
   }
   console.log(`formatted: ${flFiles.length} .fl source file(s) pass \`flick fmt --check\``);
 
-  for (const example of ["examples/love-arcade", "examples/wow-status-addon"]) {
-    const exDir = path.join(root, example);
+  for (const target of ["packages/ui", "examples/love-arcade", "examples/wow-status-addon"]) {
+    const exDir = path.join(root, target);
     const res = run(flick, ["check"], { cwd: exDir, env });
     if (res.status !== 0) {
       process.stderr.write(res.stdout || "");
       process.stderr.write(res.stderr || "");
-      console.error(`error: \`flick check\` failed in ${example}`);
+      console.error(`error: \`flick check\` failed in ${target}`);
       return 1;
     }
-    console.log(`checked: ${example} (and its host package) pass \`flick check\``);
+    console.log(`checked: ${target} (and its dependencies) pass \`flick check\``);
   }
   return 0;
 }

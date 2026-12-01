@@ -1,0 +1,354 @@
+/// Template/hole reconciler driving `Mvu.Host.Host h` with minimal node
+/// operations, stable event binding slots, and keyed row reuse.
+module Mvu.Reconcile exposing (
+  Mounted,
+  ReconcileCtx,
+  active_binding_count,
+  create_ctx,
+  host_node_of,
+  mount_node,
+  patch_node,
+  revoke_ctx,
+  unmount_node,
+)
+
+import List
+import Mvu.Bindings
+import Mvu.Host
+import Mvu.Tree
+import Ref
+
+/// Root-scoped reconciliation context alias re-exported from `Mvu.Bindings`.
+type alias ReconcileCtx h msg = Mvu.Bindings.ReconcileCtx h msg
+
+/// Mounted keyed row retaining its pooled wrapper node and reconciled child subtree.
+type MountedKeyed h msg =
+  | MKeyed {
+    key : String
+    wrapper : h
+    child : Ref (Mounted h msg)
+  }
+
+/// Live mounted subtree state mirroring the rendered `Mvu.Tree.Node`.
+type Mounted h msg =
+  | MNode {
+    tag : Mvu.Bindings.NodeTag
+    host_node : h
+    last_text : Ref (Option String)
+    last_props : Ref (List (String, Mvu.Host.PropValue))
+    last_attrs : Ref (List (String, String))
+    bindings : Ref (List Mvu.Host.RenderBinding)
+    children : Ref (List (Mounted h msg))
+    keyed_rows : Ref (List (MountedKeyed h msg))
+  }
+
+type alias KeyedRevSpec h msg = {
+  ctx : ReconcileCtx h msg
+  list_node : h
+  kept : List (MountedKeyed h msg)
+}
+
+/// Creates a root reconciliation context and binds its `EventSink`.
+create_ctx : Mvu.Host.Host h -> (msg ->{} Unit) ->{} ReconcileCtx h msg
+let create_ctx = Mvu.Bindings.create_ctx
+
+/// Number of currently live event bindings in `ctx`.
+active_binding_count : ReconcileCtx h msg ->{} Int
+let active_binding_count = Mvu.Bindings.active_binding_count
+
+/// Revokes `ctx` so all in-flight or stray callbacks become inert immediately.
+revoke_ctx : ReconcileCtx h msg ->{} Unit
+let revoke_ctx = Mvu.Bindings.revoke_ctx
+
+/// Returns the underlying host handle `h` of a mounted node.
+host_node_of : Mounted h msg -> h
+let host_node_of mounted =
+  match mounted with
+  | MNode m -> m.host_node
+
+keyed_key_of : MountedKeyed h msg -> String
+let keyed_key_of row =
+  match row with
+  | MKeyed r -> r.key
+
+keyed_wrapper_of : MountedKeyed h msg -> h
+let keyed_wrapper_of row =
+  match row with
+  | MKeyed r -> r.wrapper
+
+make_empty_mounted : Mvu.Bindings.NodeTag -> h ->{} Mounted h msg
+let make_empty_mounted tag host_node =
+  MNode {
+    tag = tag
+    host_node = host_node
+    last_text = Ref.make None
+    last_props = Ref.make []
+    last_attrs = Ref.make []
+    bindings = Ref.make []
+    children = Ref.make []
+    keyed_rows = Ref.make []
+  }
+
+has_row_key : String -> List (Mvu.Tree.KeyedRow msg) -> Bool
+let rec has_row_key key rows =
+  match rows with
+  | [] -> false
+  | [r, ...rest] -> if r.key == key then true else has_row_key key rest
+
+find_mounted_keyed : String -> List (MountedKeyed h msg) -> Option (MountedKeyed h msg)
+let rec find_mounted_keyed key rows =
+  match rows with
+  | [] -> None
+  | [r, ...rest] -> if keyed_key_of r == key then Some r else find_mounted_keyed key rest
+
+same_key_sequence : List (MountedKeyed h msg) -> List (Mvu.Tree.KeyedRow msg) -> Bool
+let rec same_key_sequence mounted_rows next_rows =
+  match (mounted_rows, next_rows) with
+  | ([], []) -> true
+  | ([m, ...mr], [n, ...nr]) -> keyed_key_of m == n.key && same_key_sequence mr nr
+  | _ -> false
+
+rec {
+  /// Detaches bindings, unmounts descendants leaves-first, and removes `mounted` from the host.
+  unmount_node : forall h msg. ReconcileCtx h msg -> Mounted h msg ->{} Unit
+  let unmount_node ctx mounted =
+    match mounted with
+    | MNode m ->
+      let cur_bindings = Ref.get m.bindings
+      let _ =
+        match cur_bindings with
+        | [] -> ()
+        | _ ->
+          Mvu.Bindings.release_bindings ctx cur_bindings
+          Ref.set ctx.slots (Mvu.Bindings.compact_slots (Ref.get ctx.slots))
+          Ref.set m.bindings []
+          ctx.host.set_events m.host_node [] Mvu.Host.noop_sink
+      unmount_children ctx (Ref.get m.children)
+      Ref.set m.children []
+      unmount_keyed_rows ctx (Ref.get m.keyed_rows)
+      Ref.set m.keyed_rows []
+      ctx.host.remove m.host_node
+
+  unmount_children : forall h msg. ReconcileCtx h msg -> List (Mounted h msg) ->{} Unit
+  let unmount_children ctx items =
+    match items with
+    | [] -> ()
+    | [c, ...rest] ->
+      unmount_node ctx c
+      unmount_children ctx rest
+
+  unmount_keyed_rows : forall h msg. ReconcileCtx h msg -> List (MountedKeyed h msg) ->{} Unit
+  let unmount_keyed_rows ctx rows =
+    match rows with
+    | [] -> ()
+    | [MKeyed r, ...rest] ->
+      unmount_node ctx (Ref.get r.child)
+      ctx.host.remove r.wrapper
+      unmount_keyed_rows ctx rest
+}
+
+rec {
+  /// Mounts a fresh `Mvu.Tree.Node` onto `ctx.host`.
+  mount_node : forall h msg. ReconcileCtx h msg -> Mvu.Tree.Node msg ->{} Mounted h msg
+  let mount_node ctx node =
+    let tag = Mvu.Bindings.tag_of_node node
+    let (host_node, initial_text) = Mvu.Bindings.create_host_for ctx.host node
+    let mounted = make_empty_mounted tag host_node
+    match mounted with
+    | MNode m ->
+      Ref.set m.last_text initial_text
+      Mvu.Bindings.sync_props ctx.host host_node m.last_props (Mvu.Bindings.props_of_node node)
+      let _ =
+        match node with
+        | Mvu.Tree.VButton props _ ->
+          if props.label != "" then
+            Mvu.Bindings.sync_text ctx.host host_node m.last_text props.label
+        | Mvu.Tree.VWeb _ attrs _ -> Mvu.Bindings.sync_attrs ctx.host host_node m.last_attrs attrs
+        | _ -> ()
+      Mvu.Bindings.sync_events ctx host_node m.bindings node
+      let mounted_kids = mount_children_into ctx host_node (Mvu.Bindings.children_of_node node)
+      Ref.set m.children mounted_kids
+      let _ =
+        match node with
+        | Mvu.Tree.VList _ rows ->
+          let mounted_rows = mount_keyed_into ctx host_node rows
+          Ref.set m.keyed_rows mounted_rows
+        | _ -> ()
+      mounted
+
+  mount_children_into :
+    forall h msg. ReconcileCtx h msg -> h -> List (Mvu.Tree.Node msg) ->{} List (Mounted h msg)
+  let mount_children_into ctx parent kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] ->
+      let child_m = mount_node ctx k
+      ctx.host.insert_before parent (host_node_of child_m) None
+      [child_m] ++ mount_children_into ctx parent rest
+
+  mount_keyed_into :
+    forall h msg.
+    ReconcileCtx h msg -> h -> List (Mvu.Tree.KeyedRow msg) ->{} List (MountedKeyed h msg)
+  let mount_keyed_into ctx list_node rows =
+    match rows with
+    | [] -> []
+    | [r, ...rest] ->
+      let wrapper = ctx.host.create_element Mvu.Host.ElRowItem
+      let child_m = mount_node ctx r.node
+      ctx.host.insert_before wrapper (host_node_of child_m) None
+      ctx.host.insert_before list_node wrapper None
+      let entry = MKeyed { key = r.key; wrapper = wrapper; child = Ref.make child_m }
+      [entry] ++ mount_keyed_into ctx list_node rest
+}
+
+prune_removed_keyed :
+  ReconcileCtx h msg ->
+  List (Mvu.Tree.KeyedRow msg) ->
+  List (MountedKeyed h msg) ->{}
+  List (MountedKeyed h msg)
+let rec prune_removed_keyed ctx next_rows current =
+  match current with
+  | [] -> []
+  | [row, ...rest] ->
+    match row with
+    | MKeyed r ->
+      if has_row_key r.key next_rows then
+        [row] ++ prune_removed_keyed ctx next_rows rest
+      else
+        unmount_node ctx (Ref.get r.child)
+        ctx.host.remove r.wrapper
+        prune_removed_keyed ctx next_rows rest
+
+rec {
+  /// Reconciles `mounted` inside `parent` (`before_ref` is its next sibling if known)
+  /// against `next_node`, updating only changed holes and reusing keyed rows.
+  patch_node :
+    forall h msg.
+    ReconcileCtx h msg -> h -> Option h -> Mounted h msg -> Mvu.Tree.Node msg ->{} Mounted h msg
+  let patch_node ctx parent before_ref mounted next_node =
+    let next_tag = Mvu.Bindings.tag_of_node next_node
+    match mounted with
+    | MNode m ->
+      if not (Mvu.Bindings.node_tag_eq m.tag next_tag) then
+        let replacement = mount_node ctx next_node
+        ctx.host.insert_before parent (host_node_of replacement) before_ref
+        unmount_node ctx mounted
+        replacement
+      else
+        let _ =
+          match next_node with
+          | Mvu.Tree.VText _ content ->
+            Mvu.Bindings.sync_text ctx.host m.host_node m.last_text content
+          | Mvu.Tree.VButton props _ ->
+            Mvu.Bindings.sync_text ctx.host m.host_node m.last_text props.label
+          | Mvu.Tree.VWeb _ attrs _ ->
+            Mvu.Bindings.sync_attrs ctx.host m.host_node m.last_attrs attrs
+          | _ -> ()
+        Mvu.Bindings.sync_props
+          ctx.host
+          m.host_node
+          m.last_props
+          (Mvu.Bindings.props_of_node next_node)
+        Mvu.Bindings.sync_events ctx m.host_node m.bindings next_node
+        let next_kids =
+          patch_children
+            ctx
+            m.host_node
+            (Ref.get m.children)
+            (Mvu.Bindings.children_of_node next_node)
+        Ref.set m.children next_kids
+        let _ =
+          match next_node with
+          | Mvu.Tree.VList _ rows ->
+            let next_rows = patch_keyed_list ctx m.host_node (Ref.get m.keyed_rows) rows
+            Ref.set m.keyed_rows next_rows
+          | _ -> ()
+        mounted
+
+  patch_children :
+    forall h msg.
+    ReconcileCtx h msg ->
+    h ->
+    List (Mounted h msg) ->
+    List (Mvu.Tree.Node msg) ->{}
+    List (Mounted h msg)
+  let patch_children ctx parent prev_kids next_kids =
+    match (prev_kids, next_kids) with
+    | ([], []) -> []
+    | (extra, []) ->
+      unmount_children ctx extra
+      []
+    | ([], added) -> mount_children_into ctx parent added
+    | ([old_c, ...old_rest], [new_c, ...new_rest]) ->
+      let before_h =
+        match old_rest with
+        | [next_sib, ..._] -> Some (host_node_of next_sib)
+        | [] -> None
+      let updated_c = patch_node ctx parent before_h old_c new_c
+      [updated_c] ++ patch_children ctx parent old_rest new_rest
+
+  patch_keyed_in_place :
+    forall h msg.
+    ReconcileCtx h msg ->
+    List (MountedKeyed h msg) ->
+    List (Mvu.Tree.KeyedRow msg) ->{}
+    List (MountedKeyed h msg)
+  let patch_keyed_in_place ctx kept next_rows =
+    match (kept, next_rows) with
+    | ([row, ...kr], [n, ...nr]) ->
+      let _ =
+        match row with
+        | MKeyed k ->
+          let next_child = patch_node ctx k.wrapper None (Ref.get k.child) n.node
+          Ref.set k.child next_child
+      [row] ++ patch_keyed_in_place ctx kr nr
+    | _ -> []
+
+  reconcile_one_keyed_row :
+    forall h msg. KeyedRevSpec h msg -> Option h -> Mvu.Tree.KeyedRow msg ->{} MountedKeyed h msg
+  let reconcile_one_keyed_row spec before_ref row =
+    match find_mounted_keyed row.key spec.kept with
+    | Some existing ->
+      let _ =
+        match existing with
+        | MKeyed k ->
+          let next_child = patch_node spec.ctx k.wrapper None (Ref.get k.child) row.node
+          Ref.set k.child next_child
+          spec.ctx.host.insert_before spec.list_node k.wrapper before_ref
+      existing
+    | None ->
+      let wrapper = spec.ctx.host.create_element Mvu.Host.ElRowItem
+      let child_m = mount_node spec.ctx row.node
+      spec.ctx.host.insert_before wrapper (host_node_of child_m) None
+      spec.ctx.host.insert_before spec.list_node wrapper before_ref
+      MKeyed { key = row.key; wrapper = wrapper; child = Ref.make child_m }
+
+  reconcile_keyed_rev :
+    forall h msg.
+    KeyedRevSpec h msg ->
+    List (Mvu.Tree.KeyedRow msg) ->
+    Option h ->
+    List (MountedKeyed h msg) ->{}
+    List (MountedKeyed h msg)
+  let reconcile_keyed_rev spec rev_rows before_ref acc =
+    match rev_rows with
+    | [] -> acc
+    | [row, ...rest] ->
+      let entry = reconcile_one_keyed_row spec before_ref row
+      reconcile_keyed_rev spec rest (Some (keyed_wrapper_of entry)) ([entry] ++ acc)
+
+  patch_keyed_list :
+    forall h msg.
+    ReconcileCtx h msg ->
+    h ->
+    List (MountedKeyed h msg) ->
+    List (Mvu.Tree.KeyedRow msg) ->{}
+    List (MountedKeyed h msg)
+  let patch_keyed_list ctx list_node current next_rows =
+    if same_key_sequence current next_rows then
+      patch_keyed_in_place ctx current next_rows
+    else
+      let kept = prune_removed_keyed ctx next_rows current
+      let spec = { ctx = ctx; list_node = list_node; kept = kept }
+      reconcile_keyed_rev spec (List.reverse next_rows) None []
+}

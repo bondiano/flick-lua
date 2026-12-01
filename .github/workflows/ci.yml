@@ -57,7 +57,7 @@ jobs:
           cargo nextest run --profile ci --workspace
           cargo test --workspace --doc
           just feature-test
-          node --test tools/backend-package/*.test.mjs tools/style/*.test.mjs tools/perf/*.test.mjs tools/perf/lua/*.test.mjs backends/lua/conformance/lib.test.mjs
+          node --test tools/backend-package/*.test.mjs tools/style/*.test.mjs tools/perf/*.test.mjs tools/perf/lua/*.test.mjs tools/wow-sim/*.test.mjs backends/lua/conformance/lib.test.mjs
       - name: Verify committed component.wasm reproducibility and size budget
         run: just check-component
       - uses: actions/upload-artifact@v7
@@ -124,6 +124,19 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just@1.59.0,cargo-nextest@0.9.148
+      - name: Install native dependencies for headless wow-ui-sim
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libicu-dev libssl-dev
+      - name: Cache pinned wow-ui-sim binaries and Blizzard UI / DB2 caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/flick-lua/wow-ui-sim/bin
+            ~/.cache/wow-ui-sim
+          key: wow-ui-sim-${{ runner.os }}-${{ hashFiles('tools/wow-sim/lib.mjs', 'tools/wow-sim/setup.mjs', 'rust-toolchain.toml') }}
+      - name: Build and verify headless wow-ui-sim (Retail 120105 & Forever 16001)
+        run: just setup-wow-sim
       - name: Build flick compiler and JS runtimes for differential parity
         run: |
           pnpm -C .flick-lang install --frozen-lockfile
@@ -136,6 +149,8 @@ jobs:
             echo "FLICK_LANG_DIR=$PWD/.flick-lang"
           } >> "$GITHUB_ENV"
       - name: Run host probes, .fl formatting & pack checks, fixtures, LÖVE, WoW, conformance, REPL, and differential kernel parity
+        env:
+          WOW_SIM_REQUIRED: "1"
         run: |
           just lua-probes
           just check-fl "$FLICK_BIN"
@@ -188,4 +203,5 @@ jobs:
             lua -v 2>&1 | grep -F "Lua 5.1.5"
             luajit -v 2>&1 | grep -F "LuaJIT 2.1."
             love --version 2>&1 | grep -F "LOVE 11.5"
+            pkg-config --exists icu-i18n icu-uc openssl
           '

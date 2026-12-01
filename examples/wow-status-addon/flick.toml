@@ -5,6 +5,7 @@ kind = "app"
 entry = "StatusAddon.Main"
 
 [dependencies]
+portable-ui = { path = "../../packages/ui" }
 wow = { path = "../../packages/wow" }
 
 [build]

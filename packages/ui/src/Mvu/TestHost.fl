@@ -1,0 +1,352 @@
+/// Portable in-memory `Mvu.Host.Host TestNode` for headless scene assertions,
+/// hole-count verification, and consistency checks without a platform GUI.
+module Mvu.TestHost exposing (
+  TestEnv,
+  TestNode,
+  TestStats,
+  click_at,
+  collect_texts,
+  create,
+  host_of,
+  input_at,
+  root_container,
+  stats_of,
+)
+
+import List
+import Mvu.Host
+import Ref
+
+/// In-memory UI node recording text, props, children, and attached bindings.
+type TestNode =
+  | TNode {
+    id : Int
+    el_kind : Option Mvu.Host.ElementKind
+    text : Ref String
+    props : Ref (List (String, Mvu.Host.PropValue))
+    attrs : Ref (List (String, String))
+    children : Ref (List TestNode)
+    parent : Ref (Option Int)
+    bindings : Ref (List Mvu.Host.RenderBinding)
+    sink : Ref Mvu.Host.EventSink
+    removed : Ref Bool
+  }
+
+/// Observable host operation counters for contract verification.
+type alias TestStats = {
+  created_elements : Int
+  created_texts : Int
+  text_writes : Int
+  prop_writes : Int
+  binding_sets : Int
+  inserts : Int
+  removes : Int
+  commits : Int
+  unmounts : Int
+}
+
+type alias CounterBag = {
+  created_elements : Ref Int
+  created_texts : Ref Int
+  text_writes : Ref Int
+  prop_writes : Ref Int
+  binding_sets : Ref Int
+  inserts : Ref Int
+  removes : Ref Int
+  commits : Ref Int
+  unmounts : Ref Int
+}
+
+/// Owned in-memory test host environment.
+type alias TestEnv = {
+  root : TestNode
+  host : Mvu.Host.Host TestNode
+  next_id : Ref Int
+  counters : CounterBag
+}
+
+node_id : TestNode -> Int
+let node_id n =
+  match n with
+  | TNode r -> r.id
+
+upsert_pair : String -> v -> List (String, v) -> List (String, v)
+let rec upsert_pair key val pairs =
+  match pairs with
+  | [] -> [(key, val)]
+  | [(k, old_v), ...rest] ->
+    if k == key then [(key, val)] ++ rest else [(k, old_v)] ++ upsert_pair key val rest
+
+remove_key : String -> List (String, String) -> List (String, String)
+let rec remove_key key pairs =
+  match pairs with
+  | [] -> []
+  | [(k, v), ...rest] -> if k == key then remove_key key rest else [(k, v)] ++ remove_key key rest
+
+without_child : Int -> List TestNode -> List TestNode
+let rec without_child target_id kids =
+  match kids with
+  | [] -> []
+  | [k, ...rest] ->
+    if node_id k == target_id then
+      without_child target_id rest
+    else
+      [k] ++ without_child target_id rest
+
+insert_child_before : TestNode -> Option Int -> List TestNode -> List TestNode
+let rec insert_child_before item before_id kids =
+  match before_id with
+  | None -> List.append kids [item]
+  | Some bid ->
+    match kids with
+    | [] -> [item]
+    | [k, ...rest] ->
+      if node_id k == bid then [item, k] ++ rest else [k] ++ insert_child_before item before_id rest
+
+make_node : Ref Int -> Option Mvu.Host.ElementKind -> String ->{} TestNode
+let make_node next_id el_kind initial_text =
+  let id = Ref.get next_id + 1
+  Ref.set next_id id
+  TNode {
+    id = id
+    el_kind = el_kind
+    text = Ref.make initial_text
+    props = Ref.make []
+    attrs = Ref.make []
+    children = Ref.make []
+    parent = Ref.make None
+    bindings = Ref.make []
+    sink = Ref.make Mvu.Host.noop_sink
+    removed = Ref.make false
+  }
+
+rec {
+  detach_from_tree : TestNode -> Int ->{} Unit
+  let detach_from_tree current target_id =
+    match current with
+    | TNode r ->
+      let kids = Ref.get r.children
+      Ref.set r.children (without_child target_id kids)
+      detach_children kids target_id
+
+  detach_children : List TestNode -> Int ->{} Unit
+  let detach_children kids target_id =
+    match kids with
+    | [] -> ()
+    | [k, ...rest] ->
+      detach_from_tree k target_id
+      detach_children rest target_id
+}
+
+default_supports : Mvu.Host.HostSupports
+let default_supports = {
+  elements = [
+    Mvu.Host.ElStack,
+    Mvu.Host.ElRow,
+    Mvu.Host.ElText,
+    Mvu.Host.ElButton,
+    Mvu.Host.ElInput,
+    Mvu.Host.ElScroll,
+    Mvu.Host.ElList,
+    Mvu.Host.ElRowItem,
+    Mvu.Host.ElImage,
+  ]
+  events = [
+    Mvu.Host.KindClick,
+    Mvu.Host.KindInput,
+    Mvu.Host.KindSubmit,
+    Mvu.Host.KindScroll,
+  ]
+  capabilities = [Mvu.Host.CapPooling, Mvu.Host.CapScroll]
+}
+
+make_counters : Unit ->{} CounterBag
+let make_counters () = {
+  created_elements = Ref.make 0
+  created_texts = Ref.make 0
+  text_writes = Ref.make 0
+  prop_writes = Ref.make 0
+  binding_sets = Ref.make 0
+  inserts = Ref.make 0
+  removes = Ref.make 0
+  commits = Ref.make 0
+  unmounts = Ref.make 0
+}
+
+handle_insert : TestNode -> CounterBag -> TestNode -> TestNode -> Option TestNode ->{} Unit
+let handle_insert root counters parent child ref_opt =
+  Ref.update counters.inserts (fun n -> n + 1)
+  let cid = node_id child
+  detach_from_tree root cid
+  match (parent, child) with
+  | (TNode pr, TNode cr) ->
+    Ref.set cr.removed false
+    Ref.set cr.parent (Some pr.id)
+    let ref_id =
+      match ref_opt with
+      | None -> None
+      | Some rn -> Some (node_id rn)
+    Ref.set pr.children (insert_child_before child ref_id (Ref.get pr.children))
+
+handle_remove : TestNode -> CounterBag -> TestNode ->{} Unit
+let handle_remove root counters node =
+  Ref.update counters.removes (fun n -> n + 1)
+  detach_from_tree root (node_id node)
+  match node with
+  | TNode r ->
+    Ref.set r.removed true
+    Ref.set r.parent None
+
+/// Creates a fresh in-memory `TestEnv` with a root container node.
+create : Unit ->{} TestEnv
+let create () =
+  let next_id = Ref.make 0
+  let root = make_node next_id (Some Mvu.Host.ElStack) ""
+  let counters = make_counters ()
+  let host : Mvu.Host.Host TestNode = {
+    create_element = fun el_kind ->
+      Ref.update counters.created_elements (fun n -> n + 1)
+      make_node next_id (Some el_kind) ""
+    create_text = fun txt ->
+      Ref.update counters.created_texts (fun n -> n + 1)
+      make_node next_id None txt
+    set_text = fun node txt ->
+      Ref.update counters.text_writes (fun n -> n + 1)
+      match node with
+      | TNode r -> Ref.set r.text txt
+    set_attr = fun node key val_opt ->
+      match node with
+      | TNode r ->
+        match val_opt with
+        | None -> Ref.set r.attrs (remove_key key (Ref.get r.attrs))
+        | Some v -> Ref.set r.attrs (upsert_pair key v (Ref.get r.attrs))
+    set_prop = fun node key val ->
+      Ref.update counters.prop_writes (fun n -> n + 1)
+      match node with
+      | TNode r -> Ref.set r.props (upsert_pair key val (Ref.get r.props))
+    insert_before = handle_insert root counters
+    remove = handle_remove root counters
+    set_events = fun node bindings sink ->
+      Ref.update counters.binding_sets (fun n -> n + 1)
+      match node with
+      | TNode r ->
+        Ref.set r.bindings bindings
+        Ref.set r.sink sink
+    commit = fun () -> Ref.update counters.commits (fun n -> n + 1)
+    unmount_root = fun _ -> Ref.update counters.unmounts (fun n -> n + 1)
+    supports = default_supports
+  }
+  {
+    root = root
+    host = host
+    next_id = next_id
+    counters = counters
+  }
+
+/// Underlying `Mvu.Host.Host TestNode` record.
+host_of : TestEnv -> Mvu.Host.Host TestNode
+let host_of env = env.host
+
+/// Root container node to pass to `Mvu.mount`.
+root_container : TestEnv -> TestNode
+let root_container env = env.root
+
+/// Snapshot of recorded host operation counters.
+stats_of : TestEnv ->{} TestStats
+let stats_of env = {
+  created_elements = Ref.get env.counters.created_elements
+  created_texts = Ref.get env.counters.created_texts
+  text_writes = Ref.get env.counters.text_writes
+  prop_writes = Ref.get env.counters.prop_writes
+  binding_sets = Ref.get env.counters.binding_sets
+  inserts = Ref.get env.counters.inserts
+  removes = Ref.get env.counters.removes
+  commits = Ref.get env.counters.commits
+  unmounts = Ref.get env.counters.unmounts
+}
+
+rec {
+  collect_node_texts : TestNode ->{} List String
+  let collect_node_texts node =
+    match node with
+    | TNode r ->
+      let cur = Ref.get r.text
+      let own = if cur == "" then [] else [cur]
+      List.append own (collect_children_texts (Ref.get r.children))
+
+  collect_children_texts : List TestNode ->{} List String
+  let collect_children_texts kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_node_texts k) (collect_children_texts rest)
+}
+
+/// Collects non-empty text strings in depth-first tree order under `env.root`.
+collect_texts : TestEnv ->{} List String
+let collect_texts env = collect_node_texts env.root
+
+ev_tag : Mvu.Host.EventKind -> Int
+let ev_tag ev_kind =
+  match ev_kind with
+  | Mvu.Host.KindClick -> 0
+  | Mvu.Host.KindInput -> 1
+  | Mvu.Host.KindSubmit -> 2
+  | Mvu.Host.KindScroll -> 3
+
+find_kind_binding : Mvu.Host.EventKind -> List Mvu.Host.RenderBinding -> Option Mvu.Host.BindingId
+let rec find_kind_binding target bindings =
+  match bindings with
+  | [] -> None
+  | [b, ...rest] ->
+    if ev_tag b.ev_kind == ev_tag target then Some b.id else find_kind_binding target rest
+
+rec {
+  collect_with_event : Mvu.Host.EventKind -> TestNode ->{} List TestNode
+  let collect_with_event ev_kind node =
+    match node with
+    | TNode r ->
+      let own =
+        match find_kind_binding ev_kind (Ref.get r.bindings) with
+        | Some _ -> [node]
+        | None -> []
+      List.append own (collect_kids_with_event ev_kind (Ref.get r.children))
+
+  collect_kids_with_event : Mvu.Host.EventKind -> List TestNode ->{} List TestNode
+  let collect_kids_with_event ev_kind kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] ->
+      List.append (collect_with_event ev_kind k) (collect_kids_with_event ev_kind rest)
+}
+
+nth_node : Int -> List TestNode -> Option TestNode
+let rec nth_node idx xs =
+  match xs with
+  | [] -> None
+  | [h, ...rest] -> if idx <= 0 then Some h else nth_node (idx - 1) rest
+
+/// Dispatches `EvClick` to the `index`-th clickable element under `env.root`.
+click_at : TestEnv -> Int ->{} Bool
+let click_at env index =
+  match nth_node index (collect_with_event Mvu.Host.KindClick env.root) with
+  | None -> false
+  | Some (TNode r) ->
+    match find_kind_binding Mvu.Host.KindClick (Ref.get r.bindings) with
+    | None -> false
+    | Some bid ->
+      let sink = Ref.get r.sink
+      let _ = sink.dispatch bid Mvu.Host.EvClick
+      true
+
+/// Dispatches `EvInput value` to the `index`-th input element under `env.root`.
+input_at : TestEnv -> Int -> String ->{} Bool
+let input_at env index value =
+  match nth_node index (collect_with_event Mvu.Host.KindInput env.root) with
+  | None -> false
+  | Some (TNode r) ->
+    match find_kind_binding Mvu.Host.KindInput (Ref.get r.bindings) with
+    | None -> false
+    | Some bid ->
+      let sink = Ref.get r.sink
+      let _ = sink.dispatch bid (Mvu.Host.EvInput value)
+      true

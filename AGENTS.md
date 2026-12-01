@@ -17,7 +17,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, quality gates, and release wor
 | Semantic conformance suite | `backends/lua/conformance/` |
 | Committed WASM component & pin | `backends/lua/package/{component.wasm,backend.json}` |
 | LÖVE 11.5 host package (`Love.*`) | `packages/love/` |
+| Portable MVU UI package (`Mvu.*`) | `packages/ui/` |
 | World of Warcraft host package (`Wow.*`) | `packages/wow/` |
+| Headless `bondiano/wow-ui-sim` builder & runner | `tools/wow-sim/` |
 | Playable LÖVE & WoW examples | `examples/love-arcade/`, `examples/wow-status-addon/` |
 | CLI & live REPL integration tests | `tests/` |
 | Performance harness & ratcheted budgets | `tools/perf/lua/` |

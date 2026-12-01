@@ -80,14 +80,15 @@ See [`examples/love-arcade/`](examples/love-arcade/) for a complete playable exa
 
 ---
 
-### 3. World of Warcraft Addon (`packages/wow`)
+### 3. World of Warcraft Addon (`packages/wow` & `packages/ui`)
 
 ```toml
 [dependencies]
 wow = { git = "https://github.com/bondiano/flick-lua", tag = "v0.1.0", subdir = "packages/wow" }
+portable-ui = { git = "https://github.com/bondiano/flick-lua", tag = "v0.1.0", subdir = "packages/ui" }
 
 [build]
-environment = "lua/wow-retail" # or "lua/wow-forever" (Classic / 3.3.5a)
+environment = "lua/wow-retail" # or "lua/wow-forever" (Classic / 1.60.1)
 
 [target.lua]
 addon-name = "MyAddon"
@@ -96,7 +97,7 @@ addon-version = "0.1.0"
 saved-variables = ["MyAddonDB"]
 ```
 
-`flick build` emits a ready-to-load `dist/MyAddon/` folder with a generated `MyAddon.toc`, ordered module chunks, `SavedVariables` schema codecs (`Wow.SavedVars`), capability-guarded profiling (`Wow.Profiler`), combat/secure lockdown tracking, and compile-time Blizzard Midnight `@lua "secret"` taint enforcement. See [`examples/wow-status-addon/`](examples/wow-status-addon/).
+`flick build` emits a ready-to-load `dist/MyAddon/` folder with a generated `MyAddon.toc`, ordered module chunks, `SavedVariables` schema codecs (`Wow.SavedVars`), portable MVU UI rendering onto pooled WoW `Frame` / `FontString` / `Button` / `EditBox` / `ScrollFrame` / `Texture` widgets with per-frame coalesced layout commits (`Wow.Ui`, `Wow.UiHost`, `Wow.Widgets`; [русский справочник](docs/ru/wow-ui.md)), capability-guarded profiling (`Wow.Profiler`), combat/secure lockdown tracking, and compile-time Blizzard Midnight `@lua "secret"` taint enforcement. Verified against both PUC-Rio Lua 5.1.5 and headless [`bondiano/wow-ui-sim`](https://github.com/bondiano/wow-ui-sim) (`just setup-wow-sim` + `just lua-wow`). See [`examples/wow-status-addon/`](examples/wow-status-addon/).
 
 ---
 

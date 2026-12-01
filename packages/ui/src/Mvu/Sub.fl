@@ -1,0 +1,155 @@
+/// Keyed MVU subscriptions (`Sub msg`) reconciled after each component update.
+///
+/// When `reconcile` runs with a new list of `Sub msg`:
+/// - keys still present keep their live host subscription untouched;
+/// - removed keys run their disposer immediately;
+/// - newly added keys start once and record their disposer.
+module Mvu.Sub exposing (
+  Sub,
+  SubManager,
+  active_count,
+  batch,
+  create_manager,
+  custom,
+  from_store,
+  map,
+  none,
+  reconcile,
+  stop_all,
+)
+
+import List
+import Mvu.Store
+import Ref
+
+/// Declarative keyed event/timer/store subscription.
+type alias Sub msg = {
+  key : String
+  start : (msg ->{} Unit) ->{} (Unit ->{} Unit)
+}
+
+type alias RunningSub = {
+  key : String
+  stop : Unit ->{} Unit
+}
+
+/// Per-instance subscription reconciler tracking currently running keys.
+type alias SubManager msg = {
+  emit : msg ->{} Unit
+  closed : Ref Bool
+  running : Ref (List RunningSub)
+}
+
+/// Empty subscription list.
+none : List (Sub msg)
+let none = []
+
+/// Concatenates nested subscription lists while preserving declaration order.
+batch : List (List (Sub msg)) -> List (Sub msg)
+let rec batch groups =
+  match groups with
+  | [] -> []
+  | [g, ...rest] -> List.append g (batch rest)
+
+/// Builds a keyed subscription from `key` and a `start` function returning its disposer.
+custom : String -> ((msg ->{} Unit) ->{} (Unit ->{} Unit)) -> Sub msg
+let custom key start = {
+  key = key
+  start = start
+}
+
+/// Transforms messages emitted by `sub` without altering its identity `key`.
+map : (a -> b) -> Sub a -> Sub b
+let map f sub = {
+  key = sub.key
+  start = fun emit_b -> sub.start (fun a -> emit_b (f a))
+}
+
+/// Subscribes to updates of an `Mvu.Store.Store` under `key`.
+from_store : String -> Mvu.Store.Store s sm -> (s -> msg) -> Sub msg
+let from_store key store to_msg =
+  custom key (fun emit -> Mvu.Store.subscribe store (fun state -> emit (to_msg state)))
+
+has_sub_key : String -> List (Sub msg) -> Bool
+let rec has_sub_key target subs =
+  match subs with
+  | [] -> false
+  | [s, ...rest] -> if s.key == target then true else has_sub_key target rest
+
+find_running : String -> List RunningSub -> Option RunningSub
+let rec find_running target entries =
+  match entries with
+  | [] -> None
+  | [r, ...rest] -> if r.key == target then Some r else find_running target rest
+
+dedupe_subs : List String -> List (Sub msg) -> List (Sub msg)
+let rec dedupe_subs seen subs =
+  match subs with
+  | [] -> []
+  | [s, ...rest] ->
+    if List.any (fun k -> k == s.key) seen then
+      dedupe_subs seen rest
+    else
+      [s] ++ dedupe_subs ([s.key] ++ seen) rest
+
+stop_removed : List (Sub msg) -> List RunningSub ->{} List RunningSub
+let rec stop_removed desired current =
+  match current with
+  | [] -> []
+  | [r, ...rest] ->
+    if has_sub_key r.key desired then
+      [r] ++ stop_removed desired rest
+    else
+      r.stop ()
+      stop_removed desired rest
+
+start_missing : (msg ->{} Unit) -> List RunningSub -> List (Sub msg) ->{} List RunningSub
+let rec start_missing emit kept desired =
+  match desired with
+  | [] -> []
+  | [s, ...rest] ->
+    let entry =
+      match find_running s.key kept with
+      | Some existing -> existing
+      | None ->
+        let stopper = s.start emit
+        { key = s.key; stop = stopper }
+    [entry] ++ start_missing emit kept rest
+
+stop_entries : List RunningSub ->{} Unit
+let rec stop_entries entries =
+  match entries with
+  | [] -> ()
+  | [r, ...rest] ->
+    r.stop ()
+    stop_entries rest
+
+/// Creates a subscription manager forwarding emitted messages to `emit`.
+create_manager : (msg ->{} Unit) ->{} SubManager msg
+let create_manager emit = {
+  emit = emit
+  closed = Ref.make false
+  running = Ref.make []
+}
+
+/// Number of currently active subscriptions owned by `mgr`.
+active_count : SubManager msg ->{} Int
+let active_count mgr = List.length (Ref.get mgr.running)
+
+/// Reconciles active subscriptions against `desired` by key.
+reconcile : SubManager msg -> List (Sub msg) ->{} Unit
+let reconcile mgr desired =
+  if not (Ref.get mgr.closed) then
+    let unique = dedupe_subs [] desired
+    let kept = stop_removed unique (Ref.get mgr.running)
+    let next_running = start_missing mgr.emit kept unique
+    Ref.set mgr.running next_running
+
+/// Stops all active subscriptions idempotently and prevents future starts.
+stop_all : SubManager msg ->{} Unit
+let stop_all mgr =
+  if not (Ref.get mgr.closed) then
+    Ref.set mgr.closed true
+    let current = Ref.get mgr.running
+    Ref.set mgr.running []
+    stop_entries current

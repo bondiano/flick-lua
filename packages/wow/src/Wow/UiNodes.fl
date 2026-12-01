@@ -1,0 +1,474 @@
+/// Pooled WoW widget nodes, release leases, and tree bookkeeping for `Wow.UiHost`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.UiNodes exposing (
+  HostConfig,
+  HostState,
+  PooledButton,
+  PooledImage,
+  PooledInput,
+  PooledScroll,
+  PooledText,
+  WidgetPayload(..),
+  WidgetPools,
+  WowNode(..),
+  acquire_payload,
+  alloc_text_item,
+  build_wnode,
+  checkout_or_fresh,
+  default_host_config,
+  detach_everywhere,
+  has_node_id,
+  insert_node_before,
+  make_pools,
+  mark_node_dirty,
+  node_frame,
+  node_id,
+  parent_target_frame,
+  register_release,
+  reset_frame_base,
+  reset_pooled_text,
+  take_and_run_release,
+  track_frame,
+  without_node,
+)
+
+import List
+import Mvu.Host
+import Mvu.Style
+import Ref
+import Wow.Batch
+import Wow.Frame
+import Wow.Perf
+import Wow.Pool
+import Wow.Widgets
+
+/// Configuration for creating a `WowHostEnv`.
+type alias HostConfig = {
+  root_name : String
+  width : Float
+  height : Float
+  pool_capacity : Int
+}
+
+/// Pooled `FontString` region and its owning `Frame`.
+type alias PooledText = {
+  frame : Wow.Frame.Frame
+  fs : Wow.Frame.FontString
+}
+
+/// Pooled WoW `Button` widget and its base `Frame`.
+type alias PooledButton = {
+  frame : Wow.Frame.Frame
+  btn : Wow.Widgets.Button
+}
+
+/// Pooled WoW `EditBox` widget and its base `Frame`.
+type alias PooledInput = {
+  frame : Wow.Frame.Frame
+  box : Wow.Widgets.EditBox
+}
+
+/// Pooled WoW `ScrollFrame` widget, base `Frame`, and scroll-child `Frame`.
+type alias PooledScroll = {
+  frame : Wow.Frame.Frame
+  scroll : Wow.Widgets.ScrollFrame
+  content : Wow.Frame.Frame
+}
+
+/// Pooled WoW `Texture` region and its owning `Frame`.
+type alias PooledImage = {
+  frame : Wow.Frame.Frame
+  tex : Wow.Widgets.Texture
+}
+
+/// Underlying WoW widget payload carried by a `WowNode`.
+type WidgetPayload =
+  | PayContainer
+  | PayRowItem
+  | PayText PooledText
+  | PayButton PooledButton
+  | PayInput PooledInput
+  | PayScroll PooledScroll
+  | PayImage PooledImage
+
+/// Concrete WoW host node handle passed across `Mvu.Host.Host WowNode`.
+type WowNode =
+  | WNode {
+    id : Int
+    el_kind : Mvu.Host.ElementKind
+    frame : Wow.Frame.Frame
+    payload : WidgetPayload
+    text_cache : Ref (Option String)
+    direction : Ref Mvu.Style.Direction
+    gap : Ref Float
+    padding : Ref Float
+    align : Ref Mvu.Style.Align
+    width : Ref Float
+    height : Ref Float
+    children : Ref (List WowNode)
+    removed : Ref Bool
+  }
+
+/// Capacity-bounded pools for every widget class managed by `Wow.UiHost`.
+type alias WidgetPools = {
+  containers : Wow.Pool.Pool Wow.Frame.Frame
+  rows : Wow.Pool.Pool Wow.Frame.Frame
+  texts : Wow.Pool.Pool PooledText
+  buttons : Wow.Pool.Pool PooledButton
+  inputs : Wow.Pool.Pool PooledInput
+  scrolls : Wow.Pool.Pool PooledScroll
+  images : Wow.Pool.Pool PooledImage
+}
+
+/// Mutable runtime state owned by a `WowHostEnv`.
+type alias HostState = {
+  root_node : WowNode
+  pools : WidgetPools
+  scheduler : Wow.Batch.FrameScheduler
+  commit_flag : Wow.Batch.DirtyFlag
+  perf : Wow.Perf.PerfCounters
+  all_frames : Ref (List Wow.Frame.Frame)
+  releases : Ref (List (Int, Unit ->{} Unit))
+  dirty_nodes : Ref (List WowNode)
+  first_commit : Ref Bool
+  next_id : Ref Int
+}
+
+/// Default host configuration (`280x220`, pool capacity `64`).
+default_host_config : String -> HostConfig
+let default_host_config root_name = {
+  root_name = root_name
+  width = 280.0
+  height = 220.0
+  pool_capacity = 64
+}
+
+/// Underlying `Wow.Frame.Frame` of `node`.
+node_frame : WowNode -> Wow.Frame.Frame
+let node_frame (WNode r) = r.frame
+
+/// Unique integer identifier of `node`.
+node_id : WowNode -> Int
+let node_id (WNode r) = r.id
+
+/// Appends `frame` to `all_frames` for script-leak inspection and returns `frame`.
+track_frame : Ref (List Wow.Frame.Frame) -> Wow.Frame.Frame ->{} Wow.Frame.Frame
+let track_frame all_frames frame =
+  Ref.update all_frames (fun xs -> List.append xs [frame])
+  frame
+
+/// Clears scripts, events, anchors, parent, and visibility on `frame`.
+reset_frame_base : Wow.Frame.Frame ->{} Unit
+let reset_frame_base frame =
+  Wow.Frame.clear_on_event frame
+  Wow.Frame.clear_on_update frame
+  Wow.Frame.unregister_all_events frame
+  Wow.Frame.hide frame
+  Wow.Frame.clear_all_points frame
+  Wow.Widgets.set_parent frame None
+
+/// Resets a pooled `FontString` container before returning it to `texts` pool.
+reset_pooled_text : PooledText ->{} Unit
+let reset_pooled_text pt =
+  Wow.Frame.set_text pt.fs ""
+  Wow.Widgets.font_string_set_font_object pt.fs "GameFontNormal"
+  Wow.Widgets.font_string_set_text_color pt.fs 1.0 0.82 0.0 1.0
+  reset_frame_base pt.frame
+
+reset_pooled_button : PooledButton ->{} Unit
+let reset_pooled_button pb =
+  Wow.Widgets.button_clear_scripts pb.btn
+  Wow.Widgets.button_set_text pb.btn ""
+  Wow.Widgets.button_set_enabled pb.btn true
+  reset_frame_base pb.frame
+
+reset_pooled_input : PooledInput ->{} Unit
+let reset_pooled_input pi =
+  Wow.Widgets.edit_box_clear_scripts pi.box
+  Wow.Widgets.edit_box_set_text pi.box ""
+  Wow.Widgets.edit_box_set_enabled pi.box true
+  reset_frame_base pi.frame
+
+reset_pooled_scroll : PooledScroll ->{} Unit
+let reset_pooled_scroll ps =
+  Wow.Widgets.scroll_clear_scripts ps.scroll
+  Wow.Widgets.scroll_set_vertical ps.scroll 0.0
+  Wow.Frame.clear_all_points ps.content
+  reset_frame_base ps.frame
+
+reset_pooled_image : PooledImage ->{} Unit
+let reset_pooled_image pim =
+  Wow.Widgets.texture_set_path pim.tex ""
+  reset_frame_base pim.frame
+
+/// Allocates a fresh `Frame` + `FontString` pair.
+alloc_text_item : Ref (List Wow.Frame.Frame) ->{} PooledText
+let alloc_text_item all_frames =
+  let f = track_frame all_frames (Wow.Frame.create_frame "Frame" None None None)
+  Wow.Frame.set_size f 200.0 20.0
+  let fs = Wow.Frame.create_font_string f None (Some "OVERLAY") (Some "GameFontNormal")
+  Wow.Widgets.font_string_fill_parent fs f
+  { frame = f; fs = fs }
+
+alloc_scroll_item : Ref (List Wow.Frame.Frame) ->{} PooledScroll
+let alloc_scroll_item all_frames =
+  let sf = Wow.Widgets.create_scroll_frame None None None
+  let f = track_frame all_frames (Wow.Widgets.scroll_as_frame sf)
+  Wow.Frame.set_size f 260.0 160.0
+  let content = track_frame all_frames (Wow.Frame.create_frame "Frame" None (Some f) None)
+  Wow.Frame.set_size content 260.0 160.0
+  Wow.Widgets.scroll_set_child sf content
+  { frame = f; scroll = sf; content = content }
+
+alloc_image_item : Ref (List Wow.Frame.Frame) ->{} PooledImage
+let alloc_image_item all_frames =
+  let f = track_frame all_frames (Wow.Frame.create_frame "Frame" None None None)
+  Wow.Frame.set_size f 32.0 32.0
+  let tex = Wow.Widgets.create_texture f None (Some "ARTWORK")
+  Wow.Widgets.texture_fill_parent tex f
+  { frame = f; tex = tex }
+
+/// Constructs bounded `Wow.Pool` instances for every UI widget kind.
+make_pools : Int -> Ref (List Wow.Frame.Frame) ->{} WidgetPools
+let make_pools cap all_frames =
+  let make_plain () =
+    let f = track_frame all_frames (Wow.Frame.create_frame "Frame" None None None)
+    Wow.Frame.set_size f 200.0 24.0
+    f
+  let make_btn () =
+    let btn = Wow.Widgets.create_button None None None
+    let f = track_frame all_frames (Wow.Widgets.button_as_frame btn)
+    Wow.Frame.set_size f 160.0 26.0
+    { frame = f; btn = btn }
+  let make_inp () =
+    let box = Wow.Widgets.create_edit_box None None None
+    let f = track_frame all_frames (Wow.Widgets.edit_box_as_frame box)
+    Wow.Frame.set_size f 160.0 24.0
+    { frame = f; box = box }
+  {
+    containers =
+      Wow.Pool.create_pool "ui-containers" cap Wow.Pool.ResetAndRecycle make_plain reset_frame_base
+    rows =
+      Wow.Pool.create_pool "ui-keyed-rows" cap Wow.Pool.ResetAndRecycle make_plain reset_frame_base
+    texts =
+      Wow.Pool.create_pool
+        "ui-texts"
+        cap
+        Wow.Pool.ResetAndRecycle
+        (fun () -> alloc_text_item all_frames)
+        reset_pooled_text
+    buttons =
+      Wow.Pool.create_pool "ui-buttons" cap Wow.Pool.ResetAndRecycle make_btn reset_pooled_button
+    inputs =
+      Wow.Pool.create_pool "ui-inputs" cap Wow.Pool.ResetAndRecycle make_inp reset_pooled_input
+    scrolls =
+      Wow.Pool.create_pool
+        "ui-scrolls"
+        cap
+        Wow.Pool.ResetAndRecycle
+        (fun () -> alloc_scroll_item all_frames)
+        reset_pooled_scroll
+    images =
+      Wow.Pool.create_pool
+        "ui-images"
+        cap
+        Wow.Pool.ResetAndRecycle
+        (fun () -> alloc_image_item all_frames)
+        reset_pooled_image
+  }
+
+/// Acquires an item from `pool`, falling back to `fallback_make` if full.
+checkout_or_fresh : Wow.Pool.Pool a -> (Unit ->{} a) -> (a ->{} Unit) ->{} (a, Unit ->{} Unit)
+let checkout_or_fresh pool fallback_make fallback_reset =
+  try
+    let lease = Wow.Pool.acquire pool
+    (Wow.Pool.lease_value lease, fun () -> Wow.Pool.release lease)
+  with
+  | Wow.Pool.CapacityExhausted _ ->
+    let fresh = fallback_make ()
+    (fresh, fun () -> fallback_reset fresh)
+
+/// Acquires the pooled widget payload and default size for `el_kind`.
+acquire_payload :
+  WidgetPools ->
+  Ref (List Wow.Frame.Frame) ->
+  Mvu.Host.ElementKind ->{}
+  (Wow.Frame.Frame, WidgetPayload, Unit ->{} Unit, (Float, Float))
+let acquire_payload pools all_frames el_kind =
+  let make_frame_fallback () =
+    track_frame all_frames (Wow.Frame.create_frame "Frame" None None None)
+  match el_kind with
+  | Mvu.Host.ElRowItem ->
+    let (f, rel) = checkout_or_fresh pools.rows make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayRowItem, rel, (220.0, 26.0))
+  | Mvu.Host.ElButton ->
+    let (pb, rel) =
+      checkout_or_fresh
+        pools.buttons
+        (fun () ->
+          let btn = Wow.Widgets.create_button None None None
+          { frame = track_frame all_frames (Wow.Widgets.button_as_frame btn); btn = btn }
+        )
+        reset_pooled_button
+    Wow.Frame.show pb.frame
+    (pb.frame, PayButton pb, rel, (160.0, 26.0))
+  | Mvu.Host.ElInput ->
+    let (pi, rel) =
+      checkout_or_fresh
+        pools.inputs
+        (fun () ->
+          let box = Wow.Widgets.create_edit_box None None None
+          { frame = track_frame all_frames (Wow.Widgets.edit_box_as_frame box); box = box }
+        )
+        reset_pooled_input
+    Wow.Frame.show pi.frame
+    (pi.frame, PayInput pi, rel, (160.0, 24.0))
+  | Mvu.Host.ElScroll ->
+    let (ps, rel) =
+      checkout_or_fresh pools.scrolls (fun () -> alloc_scroll_item all_frames) reset_pooled_scroll
+    Wow.Frame.show ps.frame
+    Wow.Frame.show ps.content
+    (ps.frame, PayScroll ps, rel, (260.0, 160.0))
+  | Mvu.Host.ElImage ->
+    let (pim, rel) =
+      checkout_or_fresh pools.images (fun () -> alloc_image_item all_frames) reset_pooled_image
+    Wow.Frame.show pim.frame
+    (pim.frame, PayImage pim, rel, (32.0, 32.0))
+  | Mvu.Host.ElStack ->
+    let (f, rel) = checkout_or_fresh pools.containers make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayContainer, rel, (240.0, 120.0))
+  | Mvu.Host.ElRow ->
+    let (f, rel) = checkout_or_fresh pools.containers make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayContainer, rel, (240.0, 40.0))
+  | Mvu.Host.ElList ->
+    let (f, rel) = checkout_or_fresh pools.containers make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayContainer, rel, (240.0, 160.0))
+  | Mvu.Host.ElText ->
+    let (f, rel) = checkout_or_fresh pools.containers make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayContainer, rel, (200.0, 20.0))
+  | Mvu.Host.ElWebTag _ ->
+    let (f, rel) = checkout_or_fresh pools.containers make_frame_fallback reset_frame_base
+    Wow.Frame.show f
+    (f, PayContainer, rel, (200.0, 20.0))
+
+/// Stores the pool-release closure for node `id`.
+register_release : Ref (List (Int, Unit ->{} Unit)) -> Int -> (Unit ->{} Unit) ->{} Unit
+let register_release releases id release_fn =
+  Ref.update releases (fun xs -> List.append xs [(id, release_fn)])
+
+/// Removes and invokes the pool-release closure for `target_id`.
+take_and_run_release : Ref (List (Int, Unit ->{} Unit)) -> Int ->{} Unit
+let take_and_run_release releases target_id =
+  step : List (Int, Unit ->{} Unit) ->{} List (Int, Unit ->{} Unit)
+  let rec step xs =
+    match xs with
+    | [] -> []
+    | [(id, fn_rel), ...rest] ->
+      if id == target_id then
+        fn_rel ()
+        step rest
+      else
+        [(id, fn_rel)] ++ step rest
+  let remaining = step (Ref.get releases)
+  Ref.set releases remaining
+
+/// Allocates a new `WowNode` record wrapping `frame` and `payload`.
+build_wnode :
+  Ref Int ->
+  Ref (List (Int, Unit ->{} Unit)) ->
+  Mvu.Host.ElementKind ->
+  Wow.Frame.Frame ->
+  WidgetPayload ->{}
+  WowNode
+let build_wnode next_id _releases el_kind frame payload =
+  let id = Ref.get next_id + 1
+  Ref.set next_id id
+  let default_dir =
+    match el_kind with
+    | Mvu.Host.ElRow -> Mvu.Style.Horizontal
+    | _ -> Mvu.Style.Vertical
+  WNode {
+    id = id
+    el_kind = el_kind
+    frame = frame
+    payload = payload
+    text_cache = Ref.make None
+    direction = Ref.make default_dir
+    gap = Ref.make 0.0
+    padding = Ref.make 0.0
+    align = Ref.make Mvu.Style.AlignStart
+    width = Ref.make 200.0
+    height = Ref.make 24.0
+    children = Ref.make []
+    removed = Ref.make false
+  }
+
+/// Checks whether a node with `target` ID is in `xs`.
+has_node_id : Int -> List WowNode -> Bool
+let rec has_node_id target xs =
+  match xs with
+  | [] -> false
+  | [n, ...rest] -> if node_id n == target then true else has_node_id target rest
+
+/// Adds `node` to `dirty_nodes` if not already queued.
+mark_node_dirty : Ref (List WowNode) -> WowNode ->{} Unit
+let mark_node_dirty dirty_nodes node =
+  let current = Ref.get dirty_nodes
+  if not (has_node_id (node_id node) current) then Ref.set dirty_nodes (List.append current [node])
+
+/// Removes the node matching `target` ID from `xs`.
+without_node : Int -> List WowNode -> List WowNode
+let rec without_node target xs =
+  match xs with
+  | [] -> []
+  | [n, ...rest] ->
+    if node_id n == target then without_node target rest else [n] ++ without_node target rest
+
+/// Inserts `item` before `before_id` (or at the tail when `None`).
+insert_node_before : WowNode -> Option Int -> List WowNode -> List WowNode
+let rec insert_node_before item before_id xs =
+  match before_id with
+  | None -> List.append xs [item]
+  | Some bid ->
+    match xs with
+    | [] -> [item]
+    | [n, ...rest] ->
+      if node_id n == bid then [item, n] ++ rest else [n] ++ insert_node_before item before_id rest
+
+rec {
+  /// Detaches `target_id` from any parent list under `current`, marking affected parents dirty.
+  detach_everywhere : Ref (List WowNode) -> WowNode -> Int ->{} Unit
+  let detach_everywhere dirty_nodes current target_id =
+    match current with
+    | WNode r ->
+      let kids = Ref.get r.children
+      if has_node_id target_id kids then
+        Ref.set r.children (without_node target_id kids)
+        mark_node_dirty dirty_nodes current
+      detach_in_list dirty_nodes kids target_id
+
+  detach_in_list : Ref (List WowNode) -> List WowNode -> Int ->{} Unit
+  let detach_in_list dirty_nodes kids target_id =
+    match kids with
+    | [] -> ()
+    | [k, ...rest] ->
+      detach_everywhere dirty_nodes k target_id
+      detach_in_list dirty_nodes rest target_id
+}
+
+/// Returns the container `Frame` into which child frames of `node` are parented.
+parent_target_frame : WowNode -> Wow.Frame.Frame
+let parent_target_frame (WNode r) =
+  match r.payload with
+  | PayScroll ps -> ps.content
+  | PayContainer -> r.frame
+  | PayRowItem -> r.frame
+  | PayText _ -> r.frame
+  | PayButton _ -> r.frame
+  | PayInput _ -> r.frame
+  | PayImage _ -> r.frame

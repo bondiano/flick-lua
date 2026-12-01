@@ -1,0 +1,391 @@
+/// Anchor geometry, style-token application, text diffing, and script binding
+/// helpers for `Wow.UiHost`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.UiLayout exposing (
+  apply_node_layout,
+  apply_prop_write,
+  apply_text_write,
+  bind_all_events,
+  clear_payload_scripts,
+  flush_dirty_list,
+  wow_supports,
+)
+
+import Mvu.Host
+import Mvu.Style
+import Ref
+import Wow.Batch
+import Wow.Frame
+import Wow.Perf
+import Wow.UiNodes
+import Wow.Widgets
+
+type alias LayoutSpec = {
+  parent : Wow.Frame.Frame
+  align : Mvu.Style.Align
+  pad : Float
+  gap : Float
+}
+
+anchor_vertical_first : LayoutSpec -> Wow.Frame.Frame ->{} Unit
+let anchor_vertical_first spec child =
+  let neg_pad = 0.0 - spec.pad
+  Wow.Frame.clear_all_points child
+  match spec.align with
+  | Mvu.Style.AlignStart ->
+    Wow.Widgets.set_point_rel child "TOPLEFT" spec.parent "TOPLEFT" spec.pad neg_pad
+  | Mvu.Style.AlignCenter -> Wow.Widgets.set_point_rel child "TOP" spec.parent "TOP" 0.0 neg_pad
+  | Mvu.Style.AlignEnd ->
+    Wow.Widgets.set_point_rel child "TOPRIGHT" spec.parent "TOPRIGHT" neg_pad neg_pad
+  | Mvu.Style.AlignStretch ->
+    Wow.Widgets.set_point_rel child "TOPLEFT" spec.parent "TOPLEFT" spec.pad neg_pad
+    Wow.Widgets.set_point_rel child "TOPRIGHT" spec.parent "TOPRIGHT" neg_pad neg_pad
+
+anchor_vertical_next : LayoutSpec -> Wow.Frame.Frame -> Wow.Frame.Frame ->{} Unit
+let anchor_vertical_next spec prev child =
+  let neg_gap = 0.0 - spec.gap
+  let neg_pad = 0.0 - spec.pad
+  Wow.Frame.clear_all_points child
+  match spec.align with
+  | Mvu.Style.AlignStart -> Wow.Widgets.set_point_rel child "TOPLEFT" prev "BOTTOMLEFT" 0.0 neg_gap
+  | Mvu.Style.AlignCenter -> Wow.Widgets.set_point_rel child "TOP" prev "BOTTOM" 0.0 neg_gap
+  | Mvu.Style.AlignEnd -> Wow.Widgets.set_point_rel child "TOPRIGHT" prev "BOTTOMRIGHT" 0.0 neg_gap
+  | Mvu.Style.AlignStretch ->
+    Wow.Widgets.set_point_rel child "TOPLEFT" prev "BOTTOMLEFT" 0.0 neg_gap
+    Wow.Widgets.set_point_rel child "RIGHT" spec.parent "RIGHT" neg_pad 0.0
+
+layout_vertical_kids : LayoutSpec -> Option Wow.Frame.Frame -> List Wow.UiNodes.WowNode ->{} Unit
+let rec layout_vertical_kids spec prev_opt kids =
+  match kids with
+  | [] -> ()
+  | [k, ...rest] ->
+    let cf = Wow.UiNodes.node_frame k
+    let _ =
+      match prev_opt with
+      | None -> anchor_vertical_first spec cf
+      | Some prev -> anchor_vertical_next spec prev cf
+    layout_vertical_kids spec (Some cf) rest
+
+anchor_horizontal_first : LayoutSpec -> Wow.Frame.Frame ->{} Unit
+let anchor_horizontal_first spec child =
+  let neg_pad = 0.0 - spec.pad
+  Wow.Frame.clear_all_points child
+  match spec.align with
+  | Mvu.Style.AlignCenter -> Wow.Widgets.set_point_rel child "LEFT" spec.parent "LEFT" spec.pad 0.0
+  | Mvu.Style.AlignEnd ->
+    Wow.Widgets.set_point_rel child "BOTTOMLEFT" spec.parent "BOTTOMLEFT" spec.pad spec.pad
+  | Mvu.Style.AlignStart ->
+    Wow.Widgets.set_point_rel child "TOPLEFT" spec.parent "TOPLEFT" spec.pad neg_pad
+  | Mvu.Style.AlignStretch ->
+    Wow.Widgets.set_point_rel child "TOPLEFT" spec.parent "TOPLEFT" spec.pad neg_pad
+
+anchor_horizontal_next : LayoutSpec -> Wow.Frame.Frame -> Wow.Frame.Frame ->{} Unit
+let anchor_horizontal_next spec prev child =
+  Wow.Frame.clear_all_points child
+  match spec.align with
+  | Mvu.Style.AlignCenter -> Wow.Widgets.set_point_rel child "LEFT" prev "RIGHT" spec.gap 0.0
+  | Mvu.Style.AlignEnd ->
+    Wow.Widgets.set_point_rel child "BOTTOMLEFT" prev "BOTTOMRIGHT" spec.gap 0.0
+  | Mvu.Style.AlignStart -> Wow.Widgets.set_point_rel child "TOPLEFT" prev "TOPRIGHT" spec.gap 0.0
+  | Mvu.Style.AlignStretch -> Wow.Widgets.set_point_rel child "TOPLEFT" prev "TOPRIGHT" spec.gap 0.0
+
+layout_horizontal_kids : LayoutSpec -> Option Wow.Frame.Frame -> List Wow.UiNodes.WowNode ->{} Unit
+let rec layout_horizontal_kids spec prev_opt kids =
+  match kids with
+  | [] -> ()
+  | [k, ...rest] ->
+    let cf = Wow.UiNodes.node_frame k
+    let _ =
+      match prev_opt with
+      | None -> anchor_horizontal_first spec cf
+      | Some prev -> anchor_horizontal_next spec prev cf
+    layout_horizontal_kids spec (Some cf) rest
+
+/// Recomputes `SetPoint` anchors for all children of `node`.
+apply_node_layout : Wow.Perf.PerfCounters -> Wow.UiNodes.WowNode ->{} Unit
+let apply_node_layout perf node =
+  match node with
+  | Wow.UiNodes.WNode r ->
+    if not (Ref.get r.removed) then
+      Wow.Perf.record_widget_write perf
+      let kids = Ref.get r.children
+      let target = Wow.UiNodes.parent_target_frame node
+      let spec = {
+        parent = target
+        align = Ref.get r.align
+        pad = Ref.get r.padding
+        gap = Ref.get r.gap
+      }
+      match Ref.get r.direction with
+      | Mvu.Style.Vertical -> layout_vertical_kids spec None kids
+      | Mvu.Style.Horizontal -> layout_horizontal_kids spec None kids
+
+/// Recomputes layout for every dirty container in `nodes`.
+flush_dirty_list : Wow.Perf.PerfCounters -> List Wow.UiNodes.WowNode ->{} Unit
+let rec flush_dirty_list perf nodes =
+  match nodes with
+  | [] -> ()
+  | [n, ...rest] ->
+    apply_node_layout perf n
+    flush_dirty_list perf rest
+
+/// Writes text to `FontString` / `Button` / `EditBox`, skipping unchanged holes.
+apply_text_write : Wow.Perf.PerfCounters -> Wow.UiNodes.WowNode -> String ->{} Unit
+let apply_text_write perf (Wow.UiNodes.WNode r) text =
+  match r.payload with
+  | Wow.UiNodes.PayText pt ->
+    if Wow.Batch.write_text_if_changed pt.fs r.text_cache text then
+      Wow.Perf.record_widget_write perf
+    else
+      Wow.Perf.record_skipped_write perf
+  | Wow.UiNodes.PayButton pb ->
+    let unchanged =
+      match Ref.get r.text_cache with
+      | Some prev -> prev == text
+      | None -> false
+    if unchanged then
+      Wow.Perf.record_skipped_write perf
+    else
+      Ref.set r.text_cache (Some text)
+      Wow.Widgets.button_set_text pb.btn text
+      Wow.Perf.record_widget_write perf
+  | Wow.UiNodes.PayInput pi ->
+    Ref.set r.text_cache (Some text)
+    Wow.Widgets.edit_box_set_text pi.box text
+    Wow.Perf.record_widget_write perf
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayScroll _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+apply_size_prop : Wow.UiNodes.WowNode -> Bool -> Mvu.Style.Size ->{} Unit
+let apply_size_prop (Wow.UiNodes.WNode r) is_width size_tok =
+  match Mvu.Style.size_pixels size_tok with
+  | None -> ()
+  | Some px ->
+    if is_width then
+      Ref.set r.width px
+      Wow.Widgets.set_width r.frame px
+    else
+      Ref.set r.height px
+      Wow.Widgets.set_height r.frame px
+
+apply_font_prop : Wow.UiNodes.WidgetPayload -> Mvu.Style.FontToken ->{} Unit
+let apply_font_prop payload tok =
+  let name = Mvu.Style.font_object_name tok
+  match payload with
+  | Wow.UiNodes.PayText pt -> Wow.Widgets.font_string_set_font_object pt.fs name
+  | Wow.UiNodes.PayButton pb -> Wow.Widgets.button_set_normal_font pb.btn name
+  | Wow.UiNodes.PayInput pi -> Wow.Widgets.edit_box_set_font_object pi.box name
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayScroll _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+apply_color_prop : Wow.UiNodes.WidgetPayload -> Mvu.Style.ColorToken ->{} Unit
+let apply_color_prop payload tok =
+  let (cr, cg, cb, ca) = Mvu.Style.color_rgba tok
+  match payload with
+  | Wow.UiNodes.PayText pt -> Wow.Widgets.font_string_set_text_color pt.fs cr cg cb ca
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayButton _ -> ()
+  | Wow.UiNodes.PayInput _ -> ()
+  | Wow.UiNodes.PayScroll _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+apply_disabled_prop : Wow.UiNodes.WidgetPayload -> Bool ->{} Unit
+let apply_disabled_prop payload dis =
+  match payload with
+  | Wow.UiNodes.PayButton pb -> Wow.Widgets.button_set_enabled pb.btn (not dis)
+  | Wow.UiNodes.PayInput pi -> Wow.Widgets.edit_box_set_enabled pi.box (not dis)
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayText _ -> ()
+  | Wow.UiNodes.PayScroll _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+apply_string_prop : Wow.UiNodes.WidgetPayload -> String -> String ->{} Unit
+let apply_string_prop payload key txt =
+  if key == "value" then
+    match payload with
+    | Wow.UiNodes.PayInput pi ->
+      if Wow.Widgets.edit_box_get_text pi.box != txt then Wow.Widgets.edit_box_set_text pi.box txt
+    | Wow.UiNodes.PayContainer -> ()
+    | Wow.UiNodes.PayRowItem -> ()
+    | Wow.UiNodes.PayText _ -> ()
+    | Wow.UiNodes.PayButton _ -> ()
+    | Wow.UiNodes.PayScroll _ -> ()
+    | Wow.UiNodes.PayImage _ -> ()
+  else if key == "src" then
+    match payload with
+    | Wow.UiNodes.PayImage pim -> Wow.Widgets.texture_set_path pim.tex txt
+    | Wow.UiNodes.PayContainer -> ()
+    | Wow.UiNodes.PayRowItem -> ()
+    | Wow.UiNodes.PayText _ -> ()
+    | Wow.UiNodes.PayButton _ -> ()
+    | Wow.UiNodes.PayInput _ -> ()
+    | Wow.UiNodes.PayScroll _ -> ()
+
+apply_layout_prop :
+  Ref (List Wow.UiNodes.WowNode) -> Wow.UiNodes.WowNode -> String -> Mvu.Host.PropValue ->{} Bool
+let apply_layout_prop dirty_nodes node key val =
+  match (node, key, val) with
+  | (Wow.UiNodes.WNode r, "direction", Mvu.Host.PropDirection dir) ->
+    Ref.set r.direction dir
+    Wow.UiNodes.mark_node_dirty dirty_nodes node
+    true
+  | (Wow.UiNodes.WNode r, "gap", Mvu.Host.PropSpace sp) ->
+    Ref.set r.gap (Mvu.Style.space_pixels sp)
+    Wow.UiNodes.mark_node_dirty dirty_nodes node
+    true
+  | (Wow.UiNodes.WNode r, "padding", Mvu.Host.PropSpace sp) ->
+    Ref.set r.padding (Mvu.Style.space_pixels sp)
+    Wow.UiNodes.mark_node_dirty dirty_nodes node
+    true
+  | (Wow.UiNodes.WNode r, "align", Mvu.Host.PropAlign al) ->
+    Ref.set r.align al
+    Wow.UiNodes.mark_node_dirty dirty_nodes node
+    true
+  | (_, "width", Mvu.Host.PropSize sz) ->
+    apply_size_prop node true sz
+    true
+  | (_, "height", Mvu.Host.PropSize sz) ->
+    apply_size_prop node false sz
+    true
+  | _ -> false
+
+apply_widget_prop : Wow.UiNodes.WowNode -> String -> Mvu.Host.PropValue ->{} Unit
+let apply_widget_prop (Wow.UiNodes.WNode r) key val =
+  match (key, val) with
+  | ("font", Mvu.Host.PropFont ft) -> apply_font_prop r.payload ft
+  | ("color", Mvu.Host.PropColor ct) -> apply_color_prop r.payload ct
+  | ("disabled", Mvu.Host.PropBool dis) -> apply_disabled_prop r.payload dis
+  | ("value", Mvu.Host.PropString txt) -> apply_string_prop r.payload "value" txt
+  | ("src", Mvu.Host.PropString path) -> apply_string_prop r.payload "src" path
+  | ("offset_y", Mvu.Host.PropFloat off) ->
+    match r.payload with
+    | Wow.UiNodes.PayScroll ps -> Wow.Widgets.scroll_set_vertical ps.scroll off
+    | Wow.UiNodes.PayContainer -> ()
+    | Wow.UiNodes.PayRowItem -> ()
+    | Wow.UiNodes.PayText _ -> ()
+    | Wow.UiNodes.PayButton _ -> ()
+    | Wow.UiNodes.PayInput _ -> ()
+    | Wow.UiNodes.PayImage _ -> ()
+  | _ -> ()
+
+/// Applies a typed `PropValue` onto `node` and marks layout dirty when needed.
+apply_prop_write :
+  Wow.Perf.PerfCounters ->
+  Ref (List Wow.UiNodes.WowNode) ->
+  Wow.UiNodes.WowNode ->
+  String ->
+  Mvu.Host.PropValue ->{}
+  Unit
+let apply_prop_write perf dirty_nodes node key val =
+  Wow.Perf.record_widget_write perf
+  if not (apply_layout_prop dirty_nodes node key val) then apply_widget_prop node key val
+
+/// Detaches all interactive scripts from `payload`.
+clear_payload_scripts : Wow.UiNodes.WidgetPayload ->{} Unit
+let clear_payload_scripts payload =
+  match payload with
+  | Wow.UiNodes.PayButton pb -> Wow.Widgets.button_clear_scripts pb.btn
+  | Wow.UiNodes.PayInput pi -> Wow.Widgets.edit_box_clear_scripts pi.box
+  | Wow.UiNodes.PayScroll ps -> Wow.Widgets.scroll_clear_scripts ps.scroll
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayText _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+bind_input_event :
+  Wow.Perf.PerfCounters ->
+  Wow.UiNodes.PooledInput ->
+  Mvu.Host.RenderBinding ->
+  Mvu.Host.EventSink ->{}
+  Unit
+let bind_input_event perf pi binding sink =
+  match binding.ev_kind with
+  | Mvu.Host.KindInput ->
+    Wow.Widgets.edit_box_set_on_input pi.box (fun txt ->
+      Wow.Perf.record_callback perf
+      let _ = sink.dispatch binding.id (Mvu.Host.EvInput txt)
+      ()
+    )
+  | Mvu.Host.KindSubmit ->
+    Wow.Widgets.edit_box_set_on_enter pi.box (fun txt ->
+      Wow.Perf.record_callback perf
+      let _ = sink.dispatch binding.id (Mvu.Host.EvSubmit txt)
+      ()
+    )
+  | Mvu.Host.KindClick -> ()
+  | Mvu.Host.KindScroll -> ()
+
+bind_one_event :
+  Wow.Perf.PerfCounters ->
+  Wow.UiNodes.WidgetPayload ->
+  Mvu.Host.RenderBinding ->
+  Mvu.Host.EventSink ->{}
+  Unit
+let bind_one_event perf payload binding sink =
+  match payload with
+  | Wow.UiNodes.PayButton pb ->
+    match binding.ev_kind with
+    | Mvu.Host.KindClick ->
+      Wow.Widgets.button_set_on_click pb.btn (fun _ ->
+        Wow.Perf.record_callback perf
+        let _ = sink.dispatch binding.id Mvu.Host.EvClick
+        ()
+      )
+    | _ -> ()
+  | Wow.UiNodes.PayInput pi -> bind_input_event perf pi binding sink
+  | Wow.UiNodes.PayScroll ps ->
+    match binding.ev_kind with
+    | Mvu.Host.KindScroll ->
+      Wow.Widgets.scroll_set_on_vertical ps.scroll (fun off ->
+        Wow.Perf.record_callback perf
+        let _ = sink.dispatch binding.id (Mvu.Host.EvScroll off)
+        ()
+      )
+    | _ -> ()
+  | Wow.UiNodes.PayContainer -> ()
+  | Wow.UiNodes.PayRowItem -> ()
+  | Wow.UiNodes.PayText _ -> ()
+  | Wow.UiNodes.PayImage _ -> ()
+
+/// Binds every `RenderBinding` onto `payload`.
+bind_all_events :
+  Wow.Perf.PerfCounters ->
+  Wow.UiNodes.WidgetPayload ->
+  List Mvu.Host.RenderBinding ->
+  Mvu.Host.EventSink ->{}
+  Unit
+let rec bind_all_events perf payload bindings sink =
+  match bindings with
+  | [] -> ()
+  | [b, ...rest] ->
+    bind_one_event perf payload b sink
+    bind_all_events perf payload rest sink
+
+/// Host capability advertisement for World of Warcraft frames.
+wow_supports : Mvu.Host.HostSupports
+let wow_supports = {
+  elements = [
+    Mvu.Host.ElStack,
+    Mvu.Host.ElRow,
+    Mvu.Host.ElText,
+    Mvu.Host.ElButton,
+    Mvu.Host.ElInput,
+    Mvu.Host.ElScroll,
+    Mvu.Host.ElList,
+    Mvu.Host.ElRowItem,
+    Mvu.Host.ElImage,
+  ]
+  events = [
+    Mvu.Host.KindClick,
+    Mvu.Host.KindInput,
+    Mvu.Host.KindSubmit,
+    Mvu.Host.KindScroll,
+  ]
+  capabilities = [Mvu.Host.CapFrames, Mvu.Host.CapPooling, Mvu.Host.CapScroll]
+}

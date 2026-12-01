@@ -1,0 +1,45 @@
+/// Web-only HTML tag, raw attribute, and stylesheet capability module.
+///
+/// Gated to `"js"`: reaching any `Mvu.Web` construct from a native, terminal,
+/// or World of Warcraft (`lua/wow-retail`, `lua/wow-forever`) target fails
+/// target preflight (`FLICK-P064`) at the caller's exact source location.
+@when "js"
+module Mvu.Web exposing (
+  attr,
+  class_name,
+  div,
+  element,
+  raw_html,
+  span,
+  stylesheet,
+)
+
+import Mvu.Tree
+
+/// Arbitrary HTML element with raw attribute pairs and child nodes.
+element : String -> List (String, String) -> List (Mvu.Tree.Node msg) -> Mvu.Tree.Node msg
+let element tag attrs children = Mvu.Tree.VWeb tag attrs children
+
+/// HTML `<div>` element (`Web` capability only).
+div : List (String, String) -> List (Mvu.Tree.Node msg) -> Mvu.Tree.Node msg
+let div attrs children = Mvu.Tree.VWeb "div" attrs children
+
+/// HTML `<span>` element (`Web` capability only).
+span : List (String, String) -> List (Mvu.Tree.Node msg) -> Mvu.Tree.Node msg
+let span attrs children = Mvu.Tree.VWeb "span" attrs children
+
+/// Trusted raw HTML fragment (`Web` capability only).
+raw_html : String -> Mvu.Tree.Node msg
+let raw_html markup = Mvu.Tree.VWeb "#raw-html" [("html", markup)] []
+
+/// Stylesheet `<link rel="stylesheet">` node (`Web` capability only).
+stylesheet : String -> Mvu.Tree.Node msg
+let stylesheet href = Mvu.Tree.VWeb "link" [("rel", "stylesheet"), ("href", href)] []
+
+/// Raw HTML attribute helper.
+attr : String -> String -> (String, String)
+let attr name value = (name, value)
+
+/// CSS `class` attribute helper (`Web` capability only).
+class_name : String -> (String, String)
+let class_name cls = ("class", cls)

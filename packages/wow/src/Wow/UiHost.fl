@@ -1,0 +1,457 @@
+/// World of Warcraft frame implementation of `Mvu.Host.Host WowNode`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.UiHost exposing (
+  HostConfig,
+  WowHostEnv,
+  WowNode,
+  button_pool_stats,
+  click_button_at,
+  collect_visible_texts,
+  commit_flush_count,
+  commit_mark_count,
+  container_pool_stats,
+  count_attached_scripts,
+  create_host_env,
+  default_host_config,
+  dispose_host_env,
+  flush_commits_now,
+  host_of,
+  input_pool_stats,
+  node_frame,
+  perf_snapshot,
+  root_container_node,
+  root_frame_of,
+  row_frames_of,
+  row_pool_stats,
+  scheduler_is_armed,
+  scroll_at,
+  scroll_pool_stats,
+  submit_input_at,
+  text_pool_stats,
+  type_input_at,
+)
+
+import List
+import Mvu.Host
+import Ref
+import Wow.Batch
+import Wow.Frame
+import Wow.Perf
+import Wow.Pool
+import Wow.UiLayout
+import Wow.UiNodes
+import Wow.Widgets
+
+/// Configuration for creating a `WowHostEnv`.
+type alias HostConfig = Wow.UiNodes.HostConfig
+
+/// Concrete WoW host node handle passed across `Mvu.Host.Host WowNode`.
+type alias WowNode = Wow.UiNodes.WowNode
+
+/// Owned WoW UI host environment bundling widget pools, frame-coalesced layout
+/// scheduler, performance counters, and the `Mvu.Host.Host WowNode` adapter.
+type alias WowHostEnv = {
+  state : Wow.UiNodes.HostState
+  host : Mvu.Host.Host WowNode
+}
+
+/// Default host configuration (`280x220`, pool capacity `64`).
+default_host_config : String -> HostConfig
+let default_host_config = Wow.UiNodes.default_host_config
+
+/// Underlying `Wow.Frame.Frame` of `node`.
+node_frame : WowNode -> Wow.Frame.Frame
+let node_frame = Wow.UiNodes.node_frame
+
+host_create_element : Wow.UiNodes.HostState -> Mvu.Host.ElementKind ->{} WowNode
+let host_create_element st el_kind =
+  let (f, pay, rel, (dw, dh)) = Wow.UiNodes.acquire_payload st.pools st.all_frames el_kind
+  Wow.Frame.set_size f dw dh
+  let node = Wow.UiNodes.build_wnode st.next_id st.releases el_kind f pay
+  Wow.UiNodes.register_release st.releases (Wow.UiNodes.node_id node) rel
+  node
+
+host_create_text : Wow.UiNodes.HostState -> String ->{} WowNode
+let host_create_text st initial =
+  let (pt, rel) =
+    Wow.UiNodes.checkout_or_fresh
+      st.pools.texts
+      (fun () -> Wow.UiNodes.alloc_text_item st.all_frames)
+      Wow.UiNodes.reset_pooled_text
+  Wow.Frame.show pt.frame
+  Wow.Frame.set_size pt.frame 200.0 20.0
+  let node =
+    Wow.UiNodes.build_wnode st.next_id st.releases Mvu.Host.ElText pt.frame (Wow.UiNodes.PayText pt)
+  Wow.UiNodes.register_release st.releases (Wow.UiNodes.node_id node) rel
+  Wow.UiLayout.apply_text_write st.perf node initial
+  node
+
+host_insert_before : Wow.UiNodes.HostState -> WowNode -> WowNode -> Option WowNode ->{} Unit
+let host_insert_before st parent child ref_opt =
+  Wow.UiNodes.detach_everywhere st.dirty_nodes st.root_node (Wow.UiNodes.node_id child)
+  match (parent, child) with
+  | (Wow.UiNodes.WNode pr, Wow.UiNodes.WNode cr) ->
+    Ref.set cr.removed false
+    Wow.Widgets.set_parent cr.frame (Some (Wow.UiNodes.parent_target_frame parent))
+    Wow.Frame.show cr.frame
+    let before_id =
+      match ref_opt with
+      | None -> None
+      | Some rn -> Some (Wow.UiNodes.node_id rn)
+    Ref.set pr.children (Wow.UiNodes.insert_node_before child before_id (Ref.get pr.children))
+    Wow.UiNodes.mark_node_dirty st.dirty_nodes parent
+
+host_remove : Wow.UiNodes.HostState -> WowNode ->{} Unit
+let host_remove st node =
+  let cid = Wow.UiNodes.node_id node
+  Wow.UiNodes.detach_everywhere st.dirty_nodes st.root_node cid
+  match node with
+  | Wow.UiNodes.WNode r ->
+    Ref.set r.removed true
+    Ref.set r.children []
+    Ref.set r.text_cache None
+    Wow.UiLayout.clear_payload_scripts r.payload
+    Wow.UiNodes.take_and_run_release st.releases cid
+
+host_commit : Wow.UiNodes.HostState ->{} Unit
+let host_commit st =
+  match Ref.get st.dirty_nodes with
+  | [] -> Ref.set st.first_commit false
+  | pending ->
+    if Ref.get st.first_commit then
+      Ref.set st.first_commit false
+      Ref.set st.dirty_nodes []
+      Wow.UiLayout.flush_dirty_list st.perf pending
+    else
+      Wow.Batch.mark_dirty st.commit_flag
+
+host_unmount_root : Wow.UiNodes.HostState -> WowNode ->{} Unit
+let host_unmount_root st (Wow.UiNodes.WNode r) =
+  Ref.set st.dirty_nodes []
+  Wow.Batch.flush_dirty_now st.commit_flag
+  Wow.Frame.clear_on_update (Wow.Batch.scheduler_frame_of st.scheduler)
+  Ref.set r.children []
+  Wow.UiLayout.clear_payload_scripts r.payload
+  Wow.Frame.clear_on_event r.frame
+  Wow.Frame.clear_on_update r.frame
+  Wow.Frame.hide r.frame
+
+make_host_adapter : Wow.UiNodes.HostState -> Mvu.Host.Host WowNode
+let make_host_adapter st = {
+  create_element = host_create_element st
+  create_text = host_create_text st
+  set_text = Wow.UiLayout.apply_text_write st.perf
+  set_attr = fun _ _ _ -> ()
+  set_prop = Wow.UiLayout.apply_prop_write st.perf st.dirty_nodes
+  insert_before = host_insert_before st
+  remove = host_remove st
+  set_events = fun (Wow.UiNodes.WNode r) bindings sink ->
+    Wow.UiLayout.clear_payload_scripts r.payload
+    Wow.UiLayout.bind_all_events st.perf r.payload bindings sink
+  commit = fun () -> host_commit st
+  unmount_root = host_unmount_root st
+  supports = Wow.UiLayout.wow_supports
+}
+
+/// Creates a WoW frame host environment rooted at `cfg.root_name` under `UIParent`.
+create_host_env : HostConfig ->{} WowHostEnv
+let create_host_env cfg =
+  let all_frames : Ref (List Wow.Frame.Frame) = Ref.make []
+  let releases : Ref (List (Int, Unit ->{} Unit)) = Ref.make []
+  let next_id = Ref.make 0
+  let dirty_nodes : Ref (List WowNode) = Ref.make []
+  let perf = Wow.Perf.create_counters ()
+  let pools = Wow.UiNodes.make_pools cfg.pool_capacity all_frames
+  let scheduler = Wow.Batch.create_scheduler ()
+  let _ = Wow.UiNodes.track_frame all_frames (Wow.Batch.scheduler_frame_of scheduler)
+  let commit_flag =
+    Wow.Batch.create_dirty_flag scheduler (fun () ->
+      let pending = Ref.get dirty_nodes
+      Ref.set dirty_nodes []
+      Wow.UiLayout.flush_dirty_list perf pending
+    )
+  let ui_p = Wow.Frame.ui_parent ()
+  let root_frame =
+    Wow.UiNodes.track_frame
+      all_frames
+      (Wow.Frame.create_frame "Frame" (Some cfg.root_name) (Some ui_p) None)
+  Wow.Frame.set_size root_frame cfg.width cfg.height
+  Wow.Frame.set_point root_frame "CENTER" 0.0 0.0
+  Wow.Frame.show root_frame
+  let root_node =
+    Wow.UiNodes.build_wnode next_id releases Mvu.Host.ElStack root_frame Wow.UiNodes.PayContainer
+  Wow.UiNodes.register_release releases (Wow.UiNodes.node_id root_node) (fun () ->
+    Wow.UiNodes.reset_frame_base root_frame
+  )
+  let st = {
+    root_node = root_node
+    pools = pools
+    scheduler = scheduler
+    commit_flag = commit_flag
+    perf = perf
+    all_frames = all_frames
+    releases = releases
+    dirty_nodes = dirty_nodes
+    first_commit = Ref.make true
+    next_id = next_id
+  }
+  {
+    state = st
+    host = make_host_adapter st
+  }
+
+/// Underlying `Mvu.Host.Host WowNode` adapter.
+host_of : WowHostEnv -> Mvu.Host.Host WowNode
+let host_of env = env.host
+
+/// Root container `WowNode` to pass to `Mvu.mount` / `Mvu.mount_scoped`.
+root_container_node : WowHostEnv -> WowNode
+let root_container_node env = env.state.root_node
+
+/// Top-level WoW `Frame` owned by `env`.
+root_frame_of : WowHostEnv -> Wow.Frame.Frame
+let root_frame_of env = node_frame env.state.root_node
+
+/// Flushes any pending frame-coalesced container anchor commits immediately.
+flush_commits_now : WowHostEnv ->{} Unit
+let flush_commits_now env = Wow.Batch.flush_scheduler_now env.state.scheduler
+
+/// Disposes `env`'s scheduler and dirty flag idempotently.
+dispose_host_env : WowHostEnv ->{} Unit
+let dispose_host_env env =
+  Ref.set env.state.dirty_nodes []
+  Wow.Batch.dispose_dirty_flag env.state.commit_flag
+  Wow.Batch.dispose_scheduler env.state.scheduler
+  Wow.Frame.hide (root_frame_of env)
+
+/// Number of coalesced layout marks queued on `env`.
+commit_mark_count : WowHostEnv ->{} Int
+let commit_mark_count env = Wow.Batch.dirty_mark_count env.state.commit_flag
+
+/// Number of coalesced layout flushes executed by `env`.
+commit_flush_count : WowHostEnv ->{} Int
+let commit_flush_count env = Wow.Batch.dirty_flush_count env.state.commit_flag
+
+/// Returns `true` while `env`'s `FrameScheduler` has `OnUpdate` armed.
+scheduler_is_armed : WowHostEnv ->{} Bool
+let scheduler_is_armed env = Wow.Batch.scheduler_is_armed env.state.scheduler
+
+/// Snapshot of callback and widget-write counters recorded by `env`.
+perf_snapshot : WowHostEnv ->{} Wow.Perf.MetricsSnapshot
+let perf_snapshot env = Wow.Perf.snapshot_counters env.state.perf
+
+/// Pool utilization statistics for keyed `list` row frames (`ElRowItem`).
+row_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let row_pool_stats env = Wow.Pool.pool_stats env.state.pools.rows
+
+/// Pool utilization statistics for `stack`/`row`/`list` container frames.
+container_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let container_pool_stats env = Wow.Pool.pool_stats env.state.pools.containers
+
+/// Pool utilization statistics for `text` (`FontString`) nodes.
+text_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let text_pool_stats env = Wow.Pool.pool_stats env.state.pools.texts
+
+/// Pool utilization statistics for `button` (`Button`) widgets.
+button_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let button_pool_stats env = Wow.Pool.pool_stats env.state.pools.buttons
+
+/// Pool utilization statistics for `input` (`EditBox`) widgets.
+input_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let input_pool_stats env = Wow.Pool.pool_stats env.state.pools.inputs
+
+/// Pool utilization statistics for `scroll` (`ScrollFrame`) widgets.
+scroll_pool_stats : WowHostEnv ->{} Wow.Pool.PoolStats
+let scroll_pool_stats env = Wow.Pool.pool_stats env.state.pools.scrolls
+
+read_own_text : Wow.UiNodes.WidgetPayload ->{} Option String
+let read_own_text payload =
+  match payload with
+  | Wow.UiNodes.PayText pt -> Wow.Frame.get_text pt.fs
+  | Wow.UiNodes.PayButton pb ->
+    let t = Wow.Widgets.button_get_text pb.btn
+    if t == "" then None else Some t
+  | Wow.UiNodes.PayInput pi ->
+    let t = Wow.Widgets.edit_box_get_text pi.box
+    if t == "" then None else Some t
+  | Wow.UiNodes.PayContainer -> None
+  | Wow.UiNodes.PayRowItem -> None
+  | Wow.UiNodes.PayScroll _ -> None
+  | Wow.UiNodes.PayImage _ -> None
+
+rec {
+  collect_node_texts : WowNode ->{} List String
+  let collect_node_texts (Wow.UiNodes.WNode r) =
+    if not (Wow.Frame.is_shown r.frame) then
+      []
+    else
+      let own =
+        match read_own_text r.payload with
+        | Some s -> if s == "" then [] else [s]
+        | None -> []
+      List.append own (collect_list_texts (Ref.get r.children))
+
+  collect_list_texts : List WowNode ->{} List String
+  let collect_list_texts kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_node_texts k) (collect_list_texts rest)
+}
+
+/// Reads all visible widget texts (`FontString`, `Button`, `EditBox`) in tree order.
+collect_visible_texts : WowHostEnv ->{} List String
+let collect_visible_texts env = collect_node_texts env.state.root_node
+
+rec {
+  collect_row_frames : WowNode ->{} List Wow.Frame.Frame
+  let collect_row_frames (Wow.UiNodes.WNode r) =
+    if not (Wow.Frame.is_shown r.frame) then
+      []
+    else
+      let own =
+        match r.payload with
+        | Wow.UiNodes.PayRowItem -> [r.frame]
+        | Wow.UiNodes.PayContainer -> []
+        | Wow.UiNodes.PayText _ -> []
+        | Wow.UiNodes.PayButton _ -> []
+        | Wow.UiNodes.PayInput _ -> []
+        | Wow.UiNodes.PayScroll _ -> []
+        | Wow.UiNodes.PayImage _ -> []
+      List.append own (collect_row_frames_list (Ref.get r.children))
+
+  collect_row_frames_list : List WowNode ->{} List Wow.Frame.Frame
+  let collect_row_frames_list kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_row_frames k) (collect_row_frames_list rest)
+}
+
+/// Returns the live `Wow.Frame.Frame` handles of all visible keyed row wrappers in order.
+row_frames_of : WowHostEnv ->{} List Wow.Frame.Frame
+let row_frames_of env = collect_row_frames env.state.root_node
+
+count_scripts_in : List Wow.Frame.Frame ->{} Int
+let rec count_scripts_in frames =
+  match frames with
+  | [] -> 0
+  | [f, ...rest] ->
+    let one = if Wow.Widgets.frame_has_any_script f then 1 else 0
+    one + count_scripts_in rest
+
+/// Counts how many frames ever created by `env` currently have any script attached.
+count_attached_scripts : WowHostEnv ->{} Int
+let count_attached_scripts env = count_scripts_in (Ref.get env.state.all_frames)
+
+rec {
+  collect_buttons : WowNode ->{} List Wow.Widgets.Button
+  let collect_buttons (Wow.UiNodes.WNode r) =
+    if not (Wow.Frame.is_shown r.frame) then
+      []
+    else
+      let own =
+        match r.payload with
+        | Wow.UiNodes.PayButton pb -> [pb.btn]
+        | Wow.UiNodes.PayContainer -> []
+        | Wow.UiNodes.PayRowItem -> []
+        | Wow.UiNodes.PayText _ -> []
+        | Wow.UiNodes.PayInput _ -> []
+        | Wow.UiNodes.PayScroll _ -> []
+        | Wow.UiNodes.PayImage _ -> []
+      List.append own (collect_buttons_list (Ref.get r.children))
+
+  collect_buttons_list : List WowNode ->{} List Wow.Widgets.Button
+  let collect_buttons_list kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_buttons k) (collect_buttons_list rest)
+}
+
+rec {
+  collect_inputs : WowNode ->{} List Wow.Widgets.EditBox
+  let collect_inputs (Wow.UiNodes.WNode r) =
+    if not (Wow.Frame.is_shown r.frame) then
+      []
+    else
+      let own =
+        match r.payload with
+        | Wow.UiNodes.PayInput pi -> [pi.box]
+        | Wow.UiNodes.PayContainer -> []
+        | Wow.UiNodes.PayRowItem -> []
+        | Wow.UiNodes.PayText _ -> []
+        | Wow.UiNodes.PayButton _ -> []
+        | Wow.UiNodes.PayScroll _ -> []
+        | Wow.UiNodes.PayImage _ -> []
+      List.append own (collect_inputs_list (Ref.get r.children))
+
+  collect_inputs_list : List WowNode ->{} List Wow.Widgets.EditBox
+  let collect_inputs_list kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_inputs k) (collect_inputs_list rest)
+}
+
+rec {
+  collect_scrolls : WowNode ->{} List Wow.Widgets.ScrollFrame
+  let collect_scrolls (Wow.UiNodes.WNode r) =
+    if not (Wow.Frame.is_shown r.frame) then
+      []
+    else
+      let own =
+        match r.payload with
+        | Wow.UiNodes.PayScroll ps -> [ps.scroll]
+        | Wow.UiNodes.PayContainer -> []
+        | Wow.UiNodes.PayRowItem -> []
+        | Wow.UiNodes.PayText _ -> []
+        | Wow.UiNodes.PayButton _ -> []
+        | Wow.UiNodes.PayInput _ -> []
+        | Wow.UiNodes.PayImage _ -> []
+      List.append own (collect_scrolls_list (Ref.get r.children))
+
+  collect_scrolls_list : List WowNode ->{} List Wow.Widgets.ScrollFrame
+  let collect_scrolls_list kids =
+    match kids with
+    | [] -> []
+    | [k, ...rest] -> List.append (collect_scrolls k) (collect_scrolls_list rest)
+}
+
+nth_item : Int -> List a -> Option a
+let rec nth_item idx xs =
+  match xs with
+  | [] -> None
+  | [x, ...rest] -> if idx <= 0 then Some x else nth_item (idx - 1) rest
+
+/// Clicks the `index`-th visible `Button` widget under `env`.
+click_button_at : WowHostEnv -> Int ->{} Bool
+let click_button_at env index =
+  match nth_item index (collect_buttons env.state.root_node) with
+  | None -> false
+  | Some btn ->
+    Wow.Widgets.button_click btn
+    true
+
+/// Simulates user typing `text` into the `index`-th visible `EditBox` under `env`.
+type_input_at : WowHostEnv -> Int -> String ->{} Bool
+let type_input_at env index text =
+  match nth_item index (collect_inputs env.state.root_node) with
+  | None -> false
+  | Some box ->
+    Wow.Widgets.edit_box_fire_user_input box text
+    true
+
+/// Simulates pressing Enter on the `index`-th visible `EditBox` under `env`.
+submit_input_at : WowHostEnv -> Int ->{} Bool
+let submit_input_at env index =
+  match nth_item index (collect_inputs env.state.root_node) with
+  | None -> false
+  | Some box ->
+    Wow.Widgets.edit_box_fire_enter box
+    true
+
+/// Scrolls the `index`-th visible `ScrollFrame` to `offset`.
+scroll_at : WowHostEnv -> Int -> Float ->{} Bool
+let scroll_at env index offset =
+  match nth_item index (collect_scrolls env.state.root_node) with
+  | None -> false
+  | Some sf ->
+    Wow.Widgets.scroll_set_vertical sf offset
+    true
