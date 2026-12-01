@@ -5,7 +5,8 @@
 local _, ns = ...
 local K = ns.k
 
-local pairs, type = pairs, type
+local error, pairs, type = error, pairs, type
+local co_create, co_resume, co_yield = coroutine.create, coroutine.resume, coroutine.yield
 local floor = math.floor
 local sort = table.sort
 
@@ -190,6 +191,10 @@ K.Record = {
 -- where `open()` returns a fresh pull function returning `SEQ_DONE` at end.
 
 local SEQ_DONE = {}
+local SEQ_SKIP = {}
+local GEN_YIELD = {}
+K.seqDone = SEQ_DONE
+K.seqSkip = SEQ_SKIP
 
 local function seq_is_none(opt)
   return opt == K.none or (type(opt) == "table" and K.none ~= nil and opt._tag == K.none._tag)
@@ -204,6 +209,7 @@ local function seq_trunc(n)
   end
   return -floor(-n)
 end
+K.seqTrunc = seq_trunc
 
 local function empty_iter()
   return SEQ_DONE
@@ -225,6 +231,107 @@ local function open_seq(s)
     end
     return SEQ_DONE
   end
+end
+K.seqOpen = open_seq
+
+function K.seqStep(open_src, step_fn, limit)
+  local has_limit = limit ~= nil
+  local max_items = has_limit and seq_trunc(limit) or 0
+  return make_seq(function()
+    if has_limit and not (max_items > 0) then
+      return empty_iter
+    end
+    local next_x = nil
+    local count = 0
+    local done = false
+    return function()
+      if done then
+        return SEQ_DONE
+      end
+      if next_x == nil then
+        next_x = open_seq(open_src())
+      end
+      while true do
+        local x = next_x()
+        if x == SEQ_DONE then
+          done = true
+          return SEQ_DONE
+        end
+        local v = step_fn(x)
+        if v ~= SEQ_SKIP then
+          if has_limit then
+            count = count + 1
+            if count >= max_items then
+              done = true
+            end
+          end
+          return v
+        end
+      end
+    end
+  end)
+end
+
+function K.seqGen(gen, limit, sync)
+  local has_limit = limit ~= nil
+  local max_items = has_limit and seq_trunc(limit) or 0
+  local captured_ctx = nil
+  if sync and K.rt_state_get ~= nil then
+    captured_ctx = (K.rt_state_get())
+  end
+  return make_seq(function()
+    if has_limit and not (max_items > 0) then
+      return empty_iter
+    end
+    local co = nil
+    local count = 0
+    local done = false
+    local step_ctx = captured_ctx
+    local function yield_item(v)
+      co_yield(GEN_YIELD, v)
+    end
+    return function()
+      if done then
+        return SEQ_DONE
+      end
+      if co == nil then
+        co = co_create(function()
+          gen(yield_item)
+        end)
+      end
+      local prev_ctx, prev_owner, prev_ev, prev_pd
+      if K.rt_state_get ~= nil then
+        prev_ctx, prev_owner, prev_ev, prev_pd = K.rt_state_get()
+        if sync then
+          K.rt_state_set(step_ctx, prev_owner, prev_ev, prev_pd + 1)
+        else
+          K.rt_state_set(prev_ctx, prev_owner, prev_ev, prev_pd + 1)
+        end
+      end
+      local ok, tag, val = co_resume(co)
+      if K.rt_state_set ~= nil then
+        if sync then
+          step_ctx = (K.rt_state_get())
+        end
+        K.rt_state_set(prev_ctx, prev_owner, prev_ev, prev_pd)
+      end
+      if not ok then
+        done = true
+        error(tag, 0)
+      end
+      if tag == GEN_YIELD then
+        if has_limit then
+          count = count + 1
+          if count >= max_items then
+            done = true
+          end
+        end
+        return val
+      end
+      done = true
+      return SEQ_DONE
+    end
+  end)
 end
 
 function K.seqOfList(xs)

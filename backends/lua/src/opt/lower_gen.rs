@@ -1,25 +1,12 @@
-//! Strict list-traversal `Generate`/`Each`/`Yield` lowering, pure loop-invariant
-//! closure hoisting emission, and self-tail-loop jump lowering for `flick/lua`
-//! (#836, #837).
+//! Pure loop-invariant closure hoisting emission and self-tail-loop jump
+//! lowering for `flick/lua` (#836, #837).
 
 use flick_backend_support::tail::{self, Calls};
-use flick_ir::{Expr as IrExpr, ExprKind as Ir, Lit, Pat, Span, Stmt as IrStmt};
+use flick_ir::{Expr as IrExpr, ExprKind as Ir, Stmt as IrStmt};
 
-use crate::emit::ast::{BinOp, Block, Expr, ExprKind, LastKind, Name, Stmt, StmtKind, UnOp};
-use crate::emit::lower::{Dest, Lowering};
+use crate::emit::ast::{Expr, LastKind, Name, StmtKind};
+use crate::emit::lower::Lowering;
 use crate::opt::scalarize::span_key;
-
-/// True when `body` is a valid strict list-traversal body (contains `Each` or
-/// `Yield`), so bare malformed `Generate { body: int(1), strict: true }` still
-/// triggers the existing `P012` refusal.
-pub(crate) fn is_strict_list_traversal(e: &IrExpr) -> bool {
-    match &e.kind {
-        Ir::Each { .. } | Ir::Yield(_) => true,
-        Ir::Block(_, res) => is_strict_list_traversal(res),
-        Ir::If(_, t, f) => is_strict_list_traversal(t) || is_strict_list_traversal(f),
-        _ => false,
-    }
-}
 
 impl Lowering<'_> {
     /// Emits hoisted loop-invariant pure closures approved by `opt.scalarize`
@@ -50,115 +37,13 @@ impl Lowering<'_> {
             );
             if self.opt.plan.scalarize.hoisted_closures.contains(&key) {
                 out.push(e);
-                return;
             }
+            return;
+        }
+        if matches!(e.kind, Ir::Task(_) | Ir::Handle(_)) {
+            return;
         }
         e.each_child(&mut |c| self.collect_hoistable_lambdas(c, out));
-    }
-
-    /// Lowers a strict pure list traversal `Generate { strict: true, sync: false,
-    /// limit: None, body }` into a numeric Lua `for` loop collecting into a fresh
-    /// list table (`local out = {}; local n = 0; ...`).
-    pub(crate) fn lower_strict_generate(&mut self, body: &IrExpr, span: Span) -> Expr {
-        self.hoist_loop_closures_in(body);
-        let out = self.local("out", Expr::new(ExprKind::Table(Vec::new()), span));
-        let count = self.local("n", Expr::number(0, span));
-        let saved = self.opt.collector.replace((out.clone(), count));
-        self.lower_gen_stmt(body);
-        self.opt.collector = saved;
-        Expr::name(&out, span)
-    }
-
-    fn lower_gen_stmt(&mut self, e: &IrExpr) {
-        let span = e.span;
-        match &e.kind {
-            Ir::Each {
-                stop,
-                pat,
-                source,
-                body,
-                ..
-            } => {
-                let src_val = self.expr(source);
-                let src = self.subject(src_val);
-                let idx = self.names.fresh("i");
-                let elem_expr = Expr::name(&src, span).index(Expr::name(&idx, span));
-                let loop_body = self.within(|g| {
-                    match pat {
-                        Pat::Bind(local) => {
-                            let name = g.names.local(local);
-                            g.push(StmtKind::Local(name, Some(elem_expr)), span);
-                            g.lower_gen_stmt(body);
-                        }
-                        Pat::Wild | Pat::Lit(Lit::Unit) => {
-                            g.lower_gen_stmt(body);
-                        }
-                        pat => {
-                            let elem_local = g.local("el", elem_expr);
-                            g.destructure_pub(pat, &elem_local, span);
-                            g.lower_gen_stmt(body);
-                        }
-                    }
-                    if let Some(stop_expr) = stop {
-                        let cond = g.expr(stop_expr);
-                        let mut brk = Block::default();
-                        brk.end(LastKind::Break, stop_expr.span);
-                        g.push(StmtKind::If(vec![(cond, brk)], None), stop_expr.span);
-                    }
-                });
-                let len = Expr::unary(UnOp::Len, Expr::name(&src, span), span);
-                let for_stmt = Stmt::new(
-                    StmtKind::For(idx, Expr::number(1, span), len, loop_body),
-                    span,
-                );
-                if let Some(stop_expr) = stop {
-                    let cond = self.expr(stop_expr);
-                    let mut guarded = Block::default();
-                    guarded.push(for_stmt);
-                    self.push(
-                        StmtKind::If(vec![(Expr::unary(UnOp::Not, cond, span), guarded)], None),
-                        span,
-                    );
-                } else {
-                    self.block.push(for_stmt);
-                }
-            }
-            Ir::Yield(value) => {
-                let val = self.expr(value);
-                let Some((out, count)) = self.opt.collector.clone() else {
-                    self.unsupported(
-                        span,
-                        "a generator (`for` in a list or a sequence)",
-                        "yield outside a strict list traversal",
-                    );
-                    return;
-                };
-                let inc = Expr::binary(
-                    BinOp::Add,
-                    Expr::name(&count, span),
-                    Expr::number(1, span),
-                    span,
-                );
-                self.push(StmtKind::Assign(Expr::name(&count, span), inc), span);
-                let slot = Expr::name(&out, span).index(Expr::name(&count, span));
-                self.push(StmtKind::Assign(slot, val), span);
-            }
-            Ir::If(c, t, f) => {
-                let cond = self.expr(c);
-                let then = self.within(|g| g.lower_gen_stmt(t));
-                let otherwise = self.within(|g| g.lower_gen_stmt(f));
-                let otherwise = (!otherwise.is_empty()).then_some(otherwise);
-                self.push(StmtKind::If(vec![(cond, then)], otherwise), span);
-            }
-            Ir::Block(stmts, res) => {
-                for s in stmts {
-                    self.stmt(s);
-                }
-                self.lower_gen_stmt(res);
-            }
-            Ir::Lit(Lit::Unit) => {}
-            _ => self.to(e, &Dest::Drop),
-        }
     }
 
     /// If `self.tail_loop` is active and `e` is a self-tail-call, emits

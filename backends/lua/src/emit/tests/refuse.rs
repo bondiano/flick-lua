@@ -20,23 +20,14 @@ fn message_at(found: &[(String, (u32, u32))], text: &str, span: (u32, u32)) {
 }
 
 #[test]
-fn a_generator_is_refused_where_it_is() {
-    let generator = at(
-        ExprKind::Generate {
-            body: Box::new(int(1)),
-            strict: false,
-            sync: false,
-            limit: None,
-        },
-        10,
-        20,
-    );
-    let items = || vec![value("main", lambda(&["_"], generator.clone()))];
+fn a_bare_yield_outside_a_generator_is_refused_where_it_is() {
+    let bare_yield = at(ExprKind::Yield(Box::new(int(1))), 10, 20);
+    let items = || vec![value("main", lambda(&["_"], bare_yield.clone()))];
     let found = refusals("lua51", items());
     assert_eq!(found.len(), 1, "{found:#?}");
     message_at(
         &found,
-        "a generator (`for` in a list or a sequence) is not available on the lua/love target yet",
+        "malformed IR: a yield outside the generator it yields from",
         (10, 20),
     );
     let refused = emit("lua51", items()).expect_err("refused");
@@ -269,22 +260,13 @@ fn malformed_ir_is_refused_not_emitted() {
         id: "l".into(),
         value: None,
     });
-    let generator = at(
-        ExprKind::Generate {
-            body: Box::new(int(1)),
-            strict: true,
-            sync: false,
-            limit: None,
-        },
-        3,
-        4,
-    );
+    let bare_yield = at(ExprKind::Yield(Box::new(int(1))), 3, 4);
     let found = refusals(
         "lua51",
         vec![
             value("m", app(missing, int(1))),
             value("x", exit),
-            value("g", generator),
+            value("g", bare_yield),
             value("q", global("App", "m")),
         ],
     );
@@ -294,7 +276,7 @@ fn malformed_ir_is_refused_not_emitted() {
             .any(|(m, _)| m.contains("no dictionary `Show a`"))
     );
     assert!(found.iter().any(|(m, _)| m.contains("a loop exit outside")));
-    message_at(&found, "a generator", (3, 4));
+    message_at(&found, "a yield outside the generator", (3, 4));
     assert!(found.iter().all(|(m, _)| !m.is_empty()));
     assert_eq!(found.len(), 3, "{found:#?}");
 }

@@ -59,7 +59,7 @@ update-component: lua-component
 check-component: lua-component
     node tools/backend-package/index.mjs check lua
     @echo "component.wasm: $(wc -c < backends/lua/package/component.wasm) bytes, $(gzip -6c backends/lua/package/component.wasm | wc -c) gzipped"
-    test $(wc -c < backends/lua/package/component.wasm) -le 4240000 # reason: initial flick/lua@0.1.0 WebAssembly component budget (4,206,068 bytes raw); flick-ir 0.20.0 RecordOverlay record spread lowering and signed-zero K.fmul (+19,985 bytes: 4,224,503 bytes raw, 4,204,518 bytes before)
+    test $(wc -c < backends/lua/package/component.wasm) -le 4265000 # reason: full Ir::Generate/Ir::Each/Ir::Yield lowering and K.seqStep/K.seqGen runtime (+28,538 bytes: 4,253,041 bytes raw, 4,224,503 bytes before)
 
 # Check `.fl` formatting across packages, examples, workloads, and fixtures, and verify `packages/love` and `packages/wow` pack cleanly.
 check-fl flick_bin=flick:

@@ -25,17 +25,22 @@
 
 mod data;
 mod decide;
+mod each;
 mod exports;
 mod expr;
 mod foreign;
 mod foreign_abi;
 mod foreign_call;
 mod foreign_conv;
+mod generator;
 mod items;
 mod lang;
 mod ops;
 mod pattern;
 mod runtime;
+mod stmt;
+
+pub(crate) use generator::GenTarget;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -364,7 +369,7 @@ impl<'p> Lowering<'p> {
             self.opt.tail_loop.take(),
             self.opt.mr_return.take(),
             self.opt.scalar_dest.take(),
-            self.opt.collector.take(),
+            self.opt.gen_target.take(),
         );
         self.functions += 1;
         let body = self.within(f);
@@ -373,7 +378,7 @@ impl<'p> Lowering<'p> {
             self.opt.tail_loop,
             self.opt.mr_return,
             self.opt.scalar_dest,
-            self.opt.collector,
+            self.opt.gen_target,
         ) = saved;
         body
     }

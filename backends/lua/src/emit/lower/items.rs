@@ -167,6 +167,12 @@ impl Lowering<'_> {
         let mut heads = Vec::with_capacity(params.len());
         let mut patterns = Vec::new();
         for p in params {
+            self.record_pat_list_types(&p.pat, &p.binder_types);
+            if let (Pat::Bind(local), Some(ty)) = (&p.pat, p.ty.as_deref())
+                && self.is_list_type(ty)
+            {
+                self.opt.list_locals.insert(local.clone());
+            }
             heads.push(match &p.pat {
                 Pat::Bind(local) => self.names.local(local),
                 Pat::Wild | Pat::Lit(Lit::Unit) => Namer::unused(),

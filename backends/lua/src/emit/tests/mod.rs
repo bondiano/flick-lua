@@ -6,6 +6,7 @@ mod build;
 mod cost_limits;
 mod cross_lane;
 mod foreign;
+mod generator;
 mod kernel;
 mod limits;
 mod love;

@@ -13,7 +13,7 @@ environment = "lua/wow-retail"
 [build.backend]
 id = "flick/lua"
 version = "0.1.0"
-sha256 = "4cda4dcd899d14c2c820e13fc17862fbac281598e13f74861cc3b62313f57ac0"
+sha256 = "0bc33b4827f4fad582e23bdde9d43fe6b34179d518a62badb43f7e39acae15a6"
 component = "../../backends/lua/package/component.wasm"
 
 [target.lua]

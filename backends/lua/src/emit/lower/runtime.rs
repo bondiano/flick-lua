@@ -220,7 +220,7 @@ impl Lowering<'_> {
         Expr::new(ExprKind::Table(items), span)
     }
 
-    fn thunk_returning(&mut self, expr: &IrExpr, span: Span) -> Expr {
+    pub(super) fn thunk_returning(&mut self, expr: &IrExpr, span: Span) -> Expr {
         let body = self.function_body(|g| g.to(expr, &Dest::Return));
         Expr::new(
             ExprKind::Function(Box::new(Function {

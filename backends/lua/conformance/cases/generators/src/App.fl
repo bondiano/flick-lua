@@ -1,0 +1,125 @@
+// Independent Lua conformance case: lazy `for ... yield` sequences, fused `limit`
+// (`Seq.take`), zero/negative clamping, refutable pattern filters, nested
+// `List`/`Seq` comprehensions, and `for ... do` `stop` guards (`break`/`continue`)
+// across debug and release.
+module App exposing (main, run_generators)
+
+boom_list : Unit -> List Int
+let boom_list () = Flick.Defect.defect "clamped-source-evaluated"
+
+run_generators : Int -> String
+let run_generators seed =
+  // 1. Lazy, restartable `for` over infinite `Seq.from`, guarded against over-pulling.
+  let lazy_inf = for {
+    n <- Seq.from seed
+    let v = if n > seed + 4 then Flick.Defect.defect "over-pulled" else n
+    if v % 2 == 1
+  } yield v * 10
+  let inf_three = Seq.to_list (Seq.take 3 lazy_inf)
+  let inf_again = Seq.to_list (Seq.take 2 lazy_inf)
+  let zipped_self = Seq.to_list (Seq.take 2 (Seq.zip lazy_inf lazy_inf))
+
+  // 2. Fused `limit` (`Seq.take` on lazy `for`), including dynamic 0 and negative clamping.
+  let zero_seq = Seq.take (seed - 7) (for { x <- boom_list () } yield x)
+  let neg_seq = Seq.take (seed - 10) (for { x <- boom_list () } yield x)
+  let pos_seq =
+    Seq.take
+      (seed - 5)
+      (for {
+        x <- Seq.from 0
+        let v = if x >= 2 then Flick.Defect.defect "pos-over-pulled" else (x + 1) * 10 + seed
+      } yield v)
+  let zero_out = Seq.to_list zero_seq
+  let neg_out = Seq.to_list neg_seq
+  let pos_out = Seq.to_list pos_seq
+
+  // 3. Refutable pattern filters (`Some`, tuple literal, list `[h, ...t]`) in both strict & lazy `for`.
+  let items = [Some [seed, seed + 1], None, Some [], Some [seed + 2], Some [seed - 7, 99]]
+  let pat_strict = [
+    for {
+      Some [h, ...t] <- items
+      if h > 0
+    } yield (h, List.length t),
+  ]
+  let pat_lazy = for {
+    (true, [h, ...t]) <-
+      Seq.of_list [
+        (true, [seed, 1, 2]),
+        (false, [99]),
+        (true, []),
+        (true, [seed + 3]),
+      ]
+  } yield h + List.length t
+
+  // 4. Nested `List` + `Seq` comprehensions (both `[for ...]` strict and `for { ... } yield` lazy).
+  let nested_lazy = for {
+    a <- Seq.from 1
+    let base = if a > 3 then Flick.Defect.defect "nested-over-pulled" else a * 100
+    b <- [1, 2, 3]
+    if (a + b) % 2 == 0
+  } yield base + b
+  let nested_take4 = Seq.to_list (Seq.take 4 nested_lazy)
+  let nested_finite = for {
+    a <- Seq.range 1 4
+    let base = a * 100
+    b <- [1, 2, 3]
+    if (a + b) % 2 == 0
+  } yield base + b
+  let nested_all = Seq.to_list nested_finite
+  let nested_strict = [
+    for {
+      r <- [1, 2]
+      c <- Seq.range_to r (r + 1)
+    } yield r * 10 + c,
+  ]
+
+  // 5. Imperative `for ... do` with `continue`, `break` (`stop` predicate), and `let ... else`.
+  let mut acc = 0
+  for x <- Seq.from seed do {
+    if x == seed + 1 then continue
+    if x > seed + 4 then break
+    acc = acc + x
+  }
+  let mut pair_acc = 0
+  for row <- [[Some 1, None, Some 2], [Some 10, Some (-1), Some 50], [Some 99]] do {
+    let mut stop_outer = false
+    for cell <- row do {
+      let Some v = cell else continue
+      if v < 0 then {
+        stop_outer = true
+        break
+      }
+      pair_acc = pair_acc + v
+    }
+    if stop_outer then break
+  }
+
+  "lazy="
+    ++ show inf_three
+    ++ ":"
+    ++ show inf_again
+    ++ ":"
+    ++ show zipped_self
+    ++ "\nlimit="
+    ++ show zero_out
+    ++ ":"
+    ++ show neg_out
+    ++ ":"
+    ++ show pos_out
+    ++ "\npatterns="
+    ++ show pat_strict
+    ++ ":"
+    ++ show (Seq.to_list pat_lazy)
+    ++ "\nnested="
+    ++ show nested_take4
+    ++ ":"
+    ++ show nested_all
+    ++ ":"
+    ++ show nested_strict
+    ++ "\nloops="
+    ++ show acc
+    ++ ":"
+    ++ show pair_acc
+
+main : Unit
+let main = ()
