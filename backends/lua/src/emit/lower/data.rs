@@ -289,10 +289,6 @@ impl<'p> Lowering<'p> {
         self.tagged(c, items, span)
     }
 
-    pub(crate) fn destructure_pub(&mut self, pat: &Pat, subject: &Name, span: Span) {
-        self.destructure(pat, subject, span);
-    }
-
     pub(crate) fn match_expr_pub(
         &mut self,
         scrutinee: &IrExpr,

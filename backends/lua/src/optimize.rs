@@ -304,6 +304,7 @@ fn optimize_module(
 
     let exported = |name: &str| exported_names.contains(name);
 
+    fusion::stamp_list_combinator_sources(module, known);
     let counters = opt::optimize_with_eval(
         module, &exported, generics, arity, known, builtin, config, primitives,
     );

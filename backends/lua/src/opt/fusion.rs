@@ -21,6 +21,53 @@ use flick_ir::{
     Expr, ExprKind, IrType, ItemKind, Lang, Lit, Module, Pat, Span, Stage, Stmt, TypeRef,
 };
 
+/// Marks untyped `xs` arguments of `@lang list_map` / `@lang list_filter` calls
+/// with `List` before shared IR projection/fusion passes rewrite the call.
+pub(crate) fn stamp_list_combinator_sources(module: &mut Module, known: &Known<'_>) {
+    let Some((lm, ln)) = known.get(Lang::List) else {
+        return;
+    };
+    let list_ty = TypeRef::new(IrType::Named {
+        module: lm.to_owned(),
+        name: ln.to_owned(),
+        args: vec![TypeRef::new(IrType::Tuple(Vec::new()))],
+    });
+    for item in &mut module.items {
+        let stamp = |body: &mut Expr| stamp_expr_list_sources(body, known, &list_ty);
+        match &mut item.kind {
+            ItemKind::Value { body, .. } | ItemKind::Destructure { body, .. } => stamp(body),
+            ItemKind::Instance { methods, .. } => {
+                for (_, m) in methods {
+                    stamp(m);
+                }
+            }
+            ItemKind::Foreign(_) | ItemKind::Constructor(_) | ItemKind::Service { .. } => {}
+        }
+    }
+}
+
+fn stamp_expr_list_sources(e: &mut Expr, known: &Known<'_>, list_ty: &TypeRef) {
+    e.each_child_mut(&mut |c| stamp_expr_list_sources(c, known, list_ty));
+    if let ExprKind::App {
+        func,
+        arg: xs,
+        stage: Stage::Pure,
+        ..
+    } = &mut e.kind
+        && xs.ty.is_none()
+        && let ExprKind::App {
+            func: head,
+            stage: Stage::Pure,
+            arg_first: false,
+            ..
+        } = &func.kind
+        && let ExprKind::Global { module, name, .. } = &head.kind
+        && (known.is(Lang::ListMap, module, name) || known.is(Lang::ListFilter, module, name))
+    {
+        xs.ty = Some(list_ty.clone());
+    }
+}
+
 /// Lowers eligible `List.map` and `List.filter` calls with pure inline lambdas
 /// into strict list-traversal `Generate` nodes, and performs barrier-checked
 /// strict list fusion where proven safe. Returns how many traversals were
@@ -188,7 +235,19 @@ fn try_lower_list_combinator(
         [a, ..] => Some(a.clone()),
         _ => list_elem_ty(xs.ty.as_ref()),
     };
-    let source = mem::replace(&mut **xs, unit_expr(span));
+    let mut source = mem::replace(&mut **xs, unit_expr(span));
+    if source.ty.is_none()
+        && let Some((lm, ln)) = known.get(Lang::List)
+    {
+        let item_ty = elem_ty
+            .clone()
+            .unwrap_or_else(|| TypeRef::new(IrType::Tuple(Vec::new())));
+        source.ty = Some(TypeRef::new(IrType::Named {
+            module: lm.to_owned(),
+            name: ln.to_owned(),
+            args: vec![item_ty],
+        }));
+    }
     let pat = param.pat.clone();
     let binder_types = if !param.binder_types.is_empty() {
         param.binder_types.clone()

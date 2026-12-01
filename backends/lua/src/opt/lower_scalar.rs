@@ -4,14 +4,14 @@
 //! ADT values directly into plain Lua locals or multiple Lua return values
 //! (`return _r1, _r2`) without allocating intermediate tables.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
 use flick_backend_support::tail::Target as TailTarget;
 use flick_ir::{Constructor, Expr as IrExpr, ExprKind as Ir, Span};
 
 use crate::emit::ast::{Block, Expr, ExprKind, Field, LastKind, Name, StmtKind, UnOp};
-use crate::emit::lower::{Dest, Lowering};
+use crate::emit::lower::{Dest, GenTarget, Lowering};
 use crate::opt::scalarize::SpanKey;
 use crate::opt::{LuaOptPlan, ScalarizeShape};
 
@@ -26,7 +26,8 @@ pub(crate) struct OptLowerState {
     pub tail_loop: Option<TailLoopCtx>,
     pub mr_return: Option<ScalarizeShape>,
     pub scalar_dest: Option<(Name, ScalarSlots)>,
-    pub collector: Option<(Name, Name)>,
+    pub gen_target: Option<GenTarget>,
+    pub list_locals: BTreeSet<String>,
 }
 
 impl OptLowerState {
@@ -38,7 +39,8 @@ impl OptLowerState {
         self.tail_loop = None;
         self.mr_return = None;
         self.scalar_dest = None;
-        self.collector = None;
+        self.gen_target = None;
+        self.list_locals.clear();
     }
 }
 

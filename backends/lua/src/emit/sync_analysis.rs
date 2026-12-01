@@ -171,6 +171,22 @@ impl SyncAnalysis {
                     out.join(self.callee_behavior(func));
                 }
             }
+            ExprKind::Generate {
+                strict,
+                sync,
+                limit,
+                body,
+            } => {
+                if let Some(lim) = limit {
+                    out.join(self.expr_behavior(lim));
+                }
+                if *sync {
+                    out = out.with(EffectBehavior::ENV);
+                }
+                if *strict {
+                    out.join(self.expr_behavior(body));
+                }
+            }
             ExprKind::Block(stmts, result) => {
                 for stmt in stmts {
                     out.join(self.stmt_behavior(stmt));

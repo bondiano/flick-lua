@@ -148,12 +148,22 @@ fn walk_loops(
                 report,
             );
         }
-        ExprKind::Generate {
-            strict: true,
-            sync: false,
-            limit: None,
-            body,
-        } => {
+        ExprKind::Generate { body, limit, .. } => {
+            if let Some(lim) = limit {
+                walk_loops(
+                    module,
+                    item,
+                    lim,
+                    in_loop,
+                    loop_bound,
+                    mutable_vars,
+                    ctx,
+                    budget,
+                    fn_delta,
+                    plan,
+                    report,
+                );
+            }
             let mut inner = loop_bound.clone();
             walk_loops(
                 module,

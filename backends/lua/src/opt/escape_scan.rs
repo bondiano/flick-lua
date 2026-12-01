@@ -281,6 +281,20 @@ impl UseScan<'_, '_> {
                 self.visit_expr(body, ExprPos::Return);
                 self.inside_closure = prev;
             }
+            ExprKind::Generate {
+                strict: false,
+                limit,
+                body,
+                ..
+            } => {
+                if let Some(lim) = limit {
+                    self.visit_expr(lim, ExprPos::Value);
+                }
+                let prev = self.inside_closure;
+                self.inside_closure = true;
+                self.visit_expr(body, ExprPos::Value);
+                self.inside_closure = prev;
+            }
             ExprKind::Handle(h) => {
                 self.seen_reentrant = true;
                 let prev = self.inside_closure;
