@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: bondiano/flick-lang
-          ref: 0b737a228ad0c7b28695565a2b824c58f26bd593
+          ref: 98434576d8d922d4b21b26116eaedb08d3b9b250
           path: .flick-lang
       - uses: pnpm/action-setup@v6
         with:

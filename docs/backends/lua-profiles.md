@@ -157,11 +157,11 @@ client defines; a missing global needs its source added to `wow-lua.txt`.
   multi-return FFI, `this`/`variadic`/`returns`, opaque handles, callback
   wrappers and `@export` host wrappers), synchronous foreign calls (`Sync`,
   including `catch`), services, layers, cold tasks, LIFO scopes, R9 lazy cells,
-  and `tail`/`abort`/`control` effect handlers (#833). Asynchronous foreign
-  calls (`Async`), suspending standard-library bindings (such as `Effect.sleep`
-  and `Fiber.join`), and generators (`for` comprehensions) remain refused with
-  `P012`, and `flick run` and `flick dev` are refused: the host runs the
-  program.
+  and `tail`/`abort`/`control` effect handlers (#833), and `for`
+  comprehensions / lazy `Seq` generators. Asynchronous foreign calls (`Async`)
+  and suspending standard-library bindings (such as `Effect.sleep` and
+  `Fiber.join`) remain refused with `P012`, and `flick run` and `flick dev` are
+  refused: the host runs the program.
 
 ## The Lua runtime and proved-synchronous execution
 
@@ -366,13 +366,20 @@ representation of the program. Generated code calls `K` for:
 - strings, which are WTF-8 Lua strings: `++` joins the halves of a
   surrogate pair, `<` and the hooks order them by UTF-16 code units, and
   `String.length`, `char_code_at`, `slice`, `index_of` and `last_index_of`
-  count UTF-16 code units; the other string functions are Flick bodies over
-  them, `to_upper` and `to_lower` by the tables of `String.CaseData`, which
-  `tools/unicode-case/gen.mjs` writes from Node, a final sigma included;
+  count UTF-16 code units; every non-locale `String` function runs as a Flick
+  body over them — `to_upper`, `to_lower` and the identifier case conversions
+  by the tables of `String.CaseData` (`tools/unicode-case/gen.mjs`), a final
+  sigma included, `normalize` (NFC, NFD, NFKC, NFKD) by the tables of
+  `String.NormalizeData` (`tools/unicode-normalize/gen.mjs`) and algorithmic
+  Hangul decomposition/composition, and `lines_with_separators`,
+  `strip_margin` and `strip_margin_with` over code units — while
+  `String.to_locale_upper`, `to_locale_lower` and `locale_compare` remain
+  `host` bindings (`flick:String`) refused with `P012` because embedded Lua
+  hosts carry no ICU or OS locale data;
 - `++` of lists, `List.length`, `List.get`, `List.initialize`, the full
   `Seq` kernel (`backends/lua/kernel/lists.lua`, all 33 `seq*` bindings plus
   `NonEmpty`/effect helpers), and the full `List` / `flick:Array` /
-  `flick:Iterable` kernel (`backends/lua/kernel/arrays.lua`); `Instances`
+  `flick:Iterable` kernel (`backends/lua/kernel/lists.lua`); `Instances`
   (`map_list`/`fold_list`/`flat_map_list`/`map2_*`) and lazy
   `HashMap`/`HashSet` `from_seq`/`to_seq`/`to_seq_held` functions execute their
   portable Flick bodies on Lua while keeping byte-identical `@native ... when js || go || vm`
@@ -388,9 +395,12 @@ representation of the program. Generated code calls `K` for:
   `from_list`, `to_list`, `encode_utf8` (a lone surrogate as U+FFFD),
   `decode_utf8` (strict), `encode_base64url`, `decode_base64url`, and
   `equal_constant_time` (without early exit when lengths match);
-- `HashMap`, `HashSet` and `EqHash` as native types with a Flick hash-trie
-  representation (keyed by the kernel's `equals`/`hash`, never raw Lua table
-  keys, so `NaN`, `-0`, `BigInt` and structural keys match JS);
+- `HashMap`, `HashSet`, `EqHash`, `Chunk`, `NonEmptyChunk`, `NonEmpty` and
+  `BigDecimal` as native types with portable Flick representations and bodies
+  (`HashMap`/`HashSet` hash-tries keyed by the kernel's `equals`/`hash`, never
+  raw Lua table keys, so `NaN`, `-0`, `BigInt` and structural keys match JS;
+  `Chunk` over a balanced concatenation tree; `BigDecimal` as an unscaled
+  `BigInt` and scale across all 11 rounding modes);
 - untagged `BigInt` and `Array` (`List`/`Tuple`) constructors discriminated by
   the `BigInt` table's `.sign` field;
 - the kernel's defects: `defect` and a failed `let assert` stop with Lua's
@@ -460,7 +470,7 @@ The CI `lua-probes` job runs it.
 | `Language.Show` | pass (19 of 19 pure tests), the same report as JS; 1 effect test skipped |
 | `Language.Strings` | pass (43 of 43), the same report as JS |
 
-Modules in `tests/language/lua.txt` cover every pure `Seq`, `List`, `HashMap`, `HashSet`, `OrderedMap`, `OrderedSet`, `PriorityQueue`, and `Test.property`/`Gen.*` suite without stdlib refusals; the remaining commented modules document their exact remaining compiler/runtime blockers (`Ir::Generator` `for` comprehensions, `Schema.*`, `Chunk.Core.*`, `BigDecimal.*`, `Json.*`/`Codec.*`, and `Duration.*`).
+Modules in `backends/lua/fixtures/language-lua.txt` cover 43 of the 45 `tests/language` suites (including `String`, `Bytes`, `Seq`, `List`, `Chunk`, `NonEmpty`, `BigDecimal`, `HashMap`, `HashSet`, `OrderedMap`, `OrderedSet`, `PriorityQueue`, `CollectionClasses`, `CollectionClassLaws`, `Json`, `Codec`, `Schema`, `for` comprehensions, and `Test.property`/`Gen.*`); only `EqInstances` and `Time` remain, both blocked on `Duration.*`.
 
 ## Versioned WoW host package (`packages/wow`) and addon packaging
 
@@ -500,7 +510,7 @@ the global it went through. Every refusal is `P012`:
 | the environment `lua/<p>` | `p` is not a profile of the component |
 | the dialect tag, `jit` or `ffi` | the host lacks it, or `jit`/`ffi` lacks the `luajit` dialect |
 | a suspending `await`, an `async` foreign function or a suspending kernel binding | the profile has no suspension (WoW) |
-| a `flick:` kernel binding | the Lua kernel does not implement it (`kernel.txt`) |
+| a `flick:` kernel binding (including `host` locale bindings `String.to_locale_upper`, `to_locale_lower`, `locale_compare`) | the Lua kernel does not implement it (`kernel.txt`), or the embedded host carries no OS/ICU locale |
 | a module binding (`from "m"`) | the profile has no `require` (WoW), or `m` is `ffi` without `ffi` |
 | a global binding (`from global "a.b"`) | the path is not in the profile's API snapshot, or its root (`bit`, `jit` on LÖVE) needs a tag that is off |
 
