@@ -1,0 +1,54 @@
+// Dynamic inputs keep record spread behavior in both debug and release output.
+module App exposing (main, run_spread)
+
+import Ref
+
+run_spread : Int ->{} String
+let run_spread seed =
+  let original = { value = seed; kept = true }
+  let changed = { ...original; value = "changed"; added = seed + 1 }
+  let merge left right = { ...left; ...right }
+  let merge3 a b c = { ...a; ...b; ...c }
+  let first = merge original { value = "generic" }
+  let second = merge { a = seed } { b = true }
+  let third = merge3 { value = seed } { extra = false } { value = "third" }
+  let trace = Ref.make ""
+  let stamp label value =
+    Ref.update trace (fun current -> current ++ label ++ ",")
+    value
+  let source label value = { value = stamp label value }
+  let ordered = {
+    ...source "left" seed
+    value = stamp "field" (seed + 1)
+    ...source "right" (seed + 2)
+  }
+  let cell = Ref.make seed
+  let before = { cell = cell }
+  let after = { ...before; extra = true }
+  Ref.set after.cell (seed + 2)
+  let copied = { ...original; ...{} }
+  "changed="
+    ++ changed.value
+    ++ ":"
+    ++ show changed.added
+    ++ ":"
+    ++ show original.value
+    ++ "\ngeneric="
+    ++ first.value
+    ++ ":"
+    ++ show second.b
+    ++ ":"
+    ++ third.value
+    ++ "\norder="
+    ++ Ref.get trace
+    ++ ":"
+    ++ show ordered.value
+    ++ "\nalias="
+    ++ show (Ref.get before.cell)
+    ++ "\ncopy="
+    ++ show copied.kept
+    ++ ":"
+    ++ show copied.value
+
+main : Unit
+let main = ()

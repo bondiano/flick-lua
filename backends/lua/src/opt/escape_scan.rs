@@ -190,7 +190,7 @@ impl UseScan<'_, '_> {
         match &e.kind {
             ExprKind::Field(base, label) if self.is_target(base) => {
                 if let ScalarizeShape::Record(labels) = self.shape
-                    && labels.iter().any(|l| l == label)
+                    && labels.iter().any(|l| l == &label.label)
                 {
                     if self.is_var && self.inside_closure {
                         self.fail(EscapeReason::CapturedMutableEnv);

@@ -31,6 +31,8 @@ fn the_operators_the_kernel_owns_are_its_calls() {
     }
     let code = op(BinOp::Eq, a(), b());
     assert!(code.contains("return K.equals(a, b)"), "{code}");
+    let code = op(BinOp::Arith(Arith::Mul, Num::Float), a(), b());
+    assert!(code.contains("return K.fmul(a, b)"), "{code}");
     let code = op(BinOp::NotEq, typed(a(), "Float"), b());
     assert!(code.contains("return not K.equals(a, b)"), "{code}");
     let code = op(BinOp::Concat, a(), string("!"));

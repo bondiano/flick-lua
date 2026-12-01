@@ -1,0 +1,7 @@
+module App exposing (main, multiply)
+
+multiply : Float -> Float -> Float
+let multiply left right = left * right
+
+main : Unit
+let main = ()

@@ -300,3 +300,41 @@ fn closure_hoisting_hoists_pure_loop_lambda_and_declines_mutable_env_and_budget_
                 && d.status == EscapeStatus::Escaping(EscapeReason::LocalPressureCap))
     );
 }
+
+#[test]
+fn overlay_operands_keep_materialized_records_for_new_shapes() {
+    let initializer = expr(ExprKind::Record(vec![("x".into(), local("n"))]), 10, 15);
+    let overlay = expr(
+        ExprKind::RecordOverlay(Box::new(local("base")), Box::new(local("right"))),
+        20,
+        30,
+    );
+    let body = expr(
+        ExprKind::Block(
+            vec![Stmt::let_typed(
+                Pat::Bind("base".into()),
+                vec![],
+                initializer,
+            )],
+            Box::new(overlay),
+        ),
+        0,
+        35,
+    );
+    let app = module("App", vec![val_item("merge", lam(&["n", "right"], body))]);
+    let program = Program::new("test", vec![prelude_module(), app], lang_items(), &|_| {
+        "App.fl".into()
+    });
+    let plan = analyze_program(
+        &program,
+        &BTreeSet::from(["Prelude"]),
+        CostBudget::default(),
+    );
+    assert!(
+        plan.report
+            .escaping_with(EscapeReason::AliasedOrHistory)
+            .any(|decision| decision.binding == "base" && decision.span == span(10, 15)),
+        "{:#?}",
+        plan.report.decisions
+    );
+}

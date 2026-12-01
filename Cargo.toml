@@ -32,10 +32,10 @@ module_name_repetitions = "allow"
 assert_is_empty = "allow"
 
 [workspace.dependencies]
-flick-backend = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", features = ["session"] }
-flick-backend-support = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", default-features = false, features = ["typed-ir"] }
-flick-ir = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0", features = ["cbor"] }
-flick-pretty = { git = "https://github.com/bondiano/flick-lang", rev = "a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0" }
+flick-backend = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593", features = ["session"] }
+flick-backend-support = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593", default-features = false, features = ["typed-ir"] }
+flick-ir = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593", features = ["cbor"] }
+flick-pretty = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593" }
 serde_json = "1.0.154"
 toml = "1.1.8"
 

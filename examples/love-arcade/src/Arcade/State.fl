@@ -80,7 +80,7 @@ let initial_state stage_name width height = {
 start_play : GameState -> GameState
 let start_play state =
   match state.screen with
-  | Title -> { state with screen = Playing }
+  | Title -> { ...state; screen = Playing }
   | Victory -> restart_stage state
   | _ -> state
 
@@ -88,14 +88,14 @@ let start_play state =
 toggle_pause : GameState -> GameState
 let toggle_pause state =
   match state.screen with
-  | Playing -> { state with screen = Paused }
-  | Paused -> { state with screen = Playing }
+  | Playing -> { ...state; screen = Paused }
+  | Paused -> { ...state; screen = Playing }
   | _ -> state
 
 /// Resets player position, score, and collectibles for a fresh stage run.
 restart_stage : GameState -> GameState
 let restart_stage state = {
-  state with
+  ...state
   screen = Playing
   player_x = 100.0
   player_y = 200.0
@@ -113,7 +113,7 @@ let apply_resize width height state =
   let max_x = Int.to_float width - 24.0
   let max_y = Int.to_float height - 24.0
   {
-    state with
+    ...state
     width = width
     height = height
     resize_count = state.resize_count + 1
@@ -147,14 +147,14 @@ let step_game dx dy dt state =
         let ox = nx - coin.x
         let oy = ny - coin.y
         if ox * ox + oy * oy <= pickup_r2 then
-          ([{ coin with collected = true }] ++ out, gained + 1)
+          ([{ ...coin; collected = true }] ++ out, gained + 1)
         else
           ([coin] ++ out, gained)
     let (rev_coins, gained) = List.fold_left step_coin ([], 0) state.coins
     let updated_coins = List.reverse rev_coins
     let next_screen = if remaining_coins updated_coins == 0 then Victory else Playing
     let next = {
-      state with
+      ...state
       screen = next_screen
       player_x = nx
       player_y = ny

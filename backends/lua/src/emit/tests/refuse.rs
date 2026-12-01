@@ -193,6 +193,10 @@ fn a_negative_zero_is_never_a_lua51_constant() {
         emit("lua51", product(1.0)).expect("lowered").code,
         "M.p = 0 * 1\n"
     );
+    assert_eq!(
+        emit("luajit", product(-1.0)).expect("lowered").code,
+        "M.p = -0\n"
+    );
 }
 
 #[test]

@@ -425,7 +425,7 @@ impl Lowering<'_> {
         Expr::name(val, span)
     }
 
-    /// Lowers `{ scalar_rec with ... }` into a materialized table without `pairs()`.
+    /// Materializes an internal same-shape update of a scalarized record without `pairs()`.
     pub(crate) fn scalar_update_to_table(
         &mut self,
         base_slots: &[(String, Name)],

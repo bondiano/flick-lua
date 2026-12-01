@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: bondiano/flick-lang
-          ref: a5ded988fb76e5ccfdf6a5c5aa18bb62bb15a3c0
+          ref: 0b737a228ad0c7b28695565a2b824c58f26bd593
           path: .flick-lang
       - uses: pnpm/action-setup@v6
         with:
@@ -85,8 +85,6 @@ jobs:
           node-version-file: .tool-versions
           cache: pnpm
           cache-dependency-path: .flick-lang/pnpm-lock.yaml
-      - name: Apply portable List/*.fl bodies (#1195) onto pinned flick-lang
-        run: node tools/flick-lang-overlay/apply.mjs .flick-lang
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |

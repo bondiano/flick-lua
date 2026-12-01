@@ -87,6 +87,12 @@ function K.String(x)
   return K.big_decimal(x)
 end
 
+-- LuaJIT may tag integral doubles as integers; integer multiplication loses
+-- the sign of a zero product. Division promotes the operand to a double.
+function K.fmul(x, y)
+  return (x / 1) * y
+end
+
 -- `x % y` of `Float`: the dividend's sign, NaN for a zero divisor or an
 -- infinite dividend, as C's `fmod` and JS's `%` compute it.
 K.fmod = math.fmod

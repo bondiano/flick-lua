@@ -116,7 +116,7 @@ let main () =
   // 3. Aliases and retained history (no pooling / no in-place clobber)
   let base = { x = 10; y = 20 }
   let alias = base
-  let updated = { base with x = 99 }
+  let updated = { ...base; x = 99 }
   let hist = build_history 3
   let hist_xs = List.map .x hist
   let hist_ys = List.map .y hist

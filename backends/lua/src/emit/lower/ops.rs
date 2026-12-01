@@ -8,11 +8,11 @@
 //!   so `Int` and the other narrow widths call the kernel (`K.add32`,
 //!   `K.add_i8`, …), while `Int64`, `UInt64` and `BigInt` use the kernel's
 //!   24-bit limb tables (`K.big_*`, `K.add_i64`, …).
-//! - `+`, `-`, `*` and `/` of `Float`, and its negation and comparisons, are
+//! - `+`, `-` and `/` of `Float`, and its negation and comparisons, are
 //!   IEEE 754 operations on doubles in both. `==` of `Float` holds of NaN and
 //!   NaN in Flick, so it is the kernel's, as is `==` of structured values;
-//!   `%` (`K.fmod`), `**` (`K.fpow`) and all `Float32` arithmetic (`K.add_f32`,
-//!   …) call the kernel so rounding and special cases match Flick's contract.
+//!   `*` (`K.fmul`), `%` (`K.fmod`), `**` (`K.fpow`) and all `Float32` arithmetic
+//!   (`K.add_f32`, …) call the kernel so rounding and special cases match Flick's contract.
 //! - Strings are WTF-8, equal when their bytes are; `++` joins the halves of
 //!   a surrogate pair and the order goes by UTF-16 code units, so both are
 //!   the kernel's (`K.concat`, `K.compare_strings`), as is `++` of lists.
@@ -274,6 +274,9 @@ impl Lowering<'_> {
         if matches!(op, BinOp::And | BinOp::Or) {
             return self.logical(op, lhs, rhs, span);
         }
+        if op == BinOp::Arith(Arith::Mul, Num::Float) {
+            return self.float_product(lhs, rhs, span);
+        }
         let scalar = self.scalar(lhs).or_else(|| self.scalar(rhs));
         if let Some(name) = kernel_op(op) {
             let args = self.ordered(&[lhs, rhs]);
@@ -334,9 +337,8 @@ impl Lowering<'_> {
             (BinOp::Arith(arith, Num::Float), _) => match arith {
                 Arith::Add => Some(LuaOp::Add),
                 Arith::Sub => Some(LuaOp::Sub),
-                Arith::Mul => Some(LuaOp::Mul),
                 Arith::Div => Some(LuaOp::Div),
-                Arith::Rem | Arith::Pow => None,
+                Arith::Mul | Arith::Rem | Arith::Pow => None,
             },
             _ => None,
         };
@@ -357,6 +359,22 @@ impl Lowering<'_> {
         let l = values.next().expect("two operands");
         let r = values.next().expect("two operands");
         self.unfolded_zero(Expr::binary(lua, l, r, span))
+    }
+
+    fn float_product(&mut self, lhs: &IrExpr, rhs: &IrExpr, span: Span) -> Expr {
+        let mut values = self.ordered(&[lhs, rhs]).into_iter();
+        let left = values.next().expect("two operands");
+        let right = values.next().expect("two operands");
+        if let (Some(a), Some(b)) = (folded(&left), folded(&right)) {
+            let product = a * b;
+            if product == 0.0 && product.is_sign_negative() {
+                return self.float(product, span);
+            }
+            if !product.is_nan() {
+                return Expr::binary(LuaOp::Mul, left, right, span);
+            }
+        }
+        kernel_call("fmul", vec![left, right], span)
     }
 
     /// `e`, or where Lua 5.1 would fold it into the constant `-0`, the

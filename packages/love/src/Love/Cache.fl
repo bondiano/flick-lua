@@ -134,13 +134,13 @@ let rec tree_insert k v node =
   | Empty -> (Branch { key = k; val = v; left = Empty; right = Empty }, true)
   | Branch b ->
     if k == b.key then
-      (Branch { b with val = v }, false)
+      (Branch { ...b; val = v }, false)
     else if k < b.key then
       let (nl, added) = tree_insert k v b.left
-      (Branch { b with left = nl }, added)
+      (Branch { ...b; left = nl }, added)
     else
       let (nr, added) = tree_insert k v b.right
-      (Branch { b with right = nr }, added)
+      (Branch { ...b; right = nr }, added)
 
 tree_take_min : Tree v -> Option (String, v, Tree v)
 let rec tree_take_min node =
@@ -152,7 +152,7 @@ let rec tree_take_min node =
     | _ ->
       match tree_take_min b.left with
       | None -> None
-      | Some (mk, mv, nl) -> Some (mk, mv, Branch { b with left = nl })
+      | Some (mk, mv, nl) -> Some (mk, mv, Branch { ...b; left = nl })
 
 tree_remove : String -> Tree v -> (Tree v, Option v)
 let rec tree_remove k node =
@@ -161,10 +161,10 @@ let rec tree_remove k node =
   | Branch b ->
     if k < b.key then
       let (nl, found) = tree_remove k b.left
-      (Branch { b with left = nl }, found)
+      (Branch { ...b; left = nl }, found)
     else if k > b.key then
       let (nr, found) = tree_remove k b.right
-      (Branch { b with right = nr }, found)
+      (Branch { ...b; right = nr }, found)
     else
       match b.right with
       | Empty -> (b.left, Some b.val)

@@ -845,7 +845,7 @@ let aos_step_bounded buf dt bounds =
               (max_y, 0.0 - ent.vy, 1)
             else
               (ry, ent.vy, 0)
-          raw_dense_set buf i { ent with x = nx; y = ny; vx = nvx; vy = nvy }
+          raw_dense_set buf i { ...ent; x = nx; y = ny; vx = nvx; vy = nvy }
           loop (i + 1) (bounces + bx + by) (sum + nx + ny * 0.5)
     Ok (loop 0 0 0.0)
 

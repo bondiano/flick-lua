@@ -429,7 +429,7 @@ impl<'p> Lowering<'p> {
         Expr::new(ExprKind::Table(pairs), span)
     }
 
-    /// `{ base with … }`: a copy of every field of `base`, then the new ones.
+    /// An internal same-shape update: copy the base, then replace its fields.
     pub(super) fn update(
         &mut self,
         base: &IrExpr,
@@ -457,6 +457,25 @@ impl<'p> Lowering<'p> {
         for ((label, _), v) in fields.iter().zip(values) {
             let target = Expr::name(&copy, span).field(label);
             self.push(StmtKind::Assign(target, v), span);
+        }
+        Expr::name(&copy, span)
+    }
+
+    /// Both operands are evaluated before their fields are copied, right last.
+    pub(super) fn record_overlay(&mut self, left: &IrExpr, right: &IrExpr, span: Span) -> Expr {
+        let values = self.ordered(&[left, right]);
+        let copy = self.local("r", Expr::new(ExprKind::Table(Vec::new()), span));
+        for value in values {
+            let (key, field) = (self.names.fresh("k"), self.names.fresh("v"));
+            let mut body = Block::default();
+            body.push(Stmt::new(
+                StmtKind::Assign(
+                    Expr::name(&copy, span).index(Expr::name(&key, span)),
+                    Expr::name(&field, span),
+                ),
+                span,
+            ));
+            self.push(StmtKind::Pairs(key, field, value, body), span);
         }
         Expr::name(&copy, span)
     }
