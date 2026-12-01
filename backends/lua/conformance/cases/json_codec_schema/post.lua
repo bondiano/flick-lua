@@ -1,0 +1,3 @@
+local _, ns = ...
+local prefix = tostring("ok")
+print(ns.App.run_suite(prefix))

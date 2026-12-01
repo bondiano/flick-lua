@@ -200,7 +200,12 @@ const KERNEL: &str = "_flick/lua-kernel/core.lua\n_flick/lua-kernel/strings.lua\
                       _flick/lua-kernel/widths.lua\n_flick/lua-kernel/testing.lua\n\
                       _flick/lua-kernel/ffi.lua\n_flick/lua-kernel/cause.lua\n\
                       _flick/lua-kernel/runtime.lua\n_flick/lua-kernel/stdlib_rt.lua\n\
-                      _flick/lua-kernel/sched.lua\n_flick/lua-kernel/lang.lua\n";
+                      _flick/lua-kernel/sched.lua\n_flick/lua-kernel/json.lua\n\
+                      _flick/lua-kernel/json_patch.lua\n_flick/lua-kernel/schema_core.lua\n\
+                      _flick/lua-kernel/schema.lua\n_flick/lua-kernel/schema_fln.lua\n\
+                      _flick/lua-kernel/codec.lua\n_flick/lua-kernel/schema_export.lua\n\
+                      _flick/lua-kernel/codec_strings.lua\n_flick/lua-kernel/codec_more.lua\n\
+                      _flick/lua-kernel/lang.lua\n";
 
 /// `wide` with `n` locals besides its parameter, all of them used.
 fn wide(n: usize) -> String {

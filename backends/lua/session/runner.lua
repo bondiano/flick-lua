@@ -65,6 +65,20 @@ local KERNEL_CHUNKS = {
   "bigint",
   "widths",
   "testing",
+  "ffi",
+  "cause",
+  "runtime",
+  "stdlib_rt",
+  "sched",
+  "json",
+  "json_patch",
+  "schema_core",
+  "schema",
+  "schema_fln",
+  "codec",
+  "schema_export",
+  "codec_strings",
+  "codec_more",
 }
 for i = 1, #KERNEL_CHUNKS do
   assert(loadfile("_flick/lua-kernel/" .. KERNEL_CHUNKS[i] .. ".lua"))(nil, ns)

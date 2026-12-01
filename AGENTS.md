@@ -10,7 +10,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, quality gates, and release wor
 | Area | Location |
 | - | - |
 | Lua WASM backend (`flick-backend-lua`) | `backends/lua/src/` |
-| Lua runtime kernel chunks (`13` `.lua` files) | `backends/lua/kernel/` |
+| Lua runtime kernel chunks (`22` `.lua` files) | `backends/lua/kernel/` |
 | Pinned host profiles & global snapshots | `backends/lua/profiles/` |
 | Host behavioral probes | `backends/lua/probes/` |
 | Backend fixtures & LÖVE/kernel runners | `backends/lua/fixtures/` |

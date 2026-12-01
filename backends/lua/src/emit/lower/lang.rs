@@ -43,6 +43,38 @@ impl<'p> Lowering<'p> {
                 set(name, self.constructor(c, span));
             }
         }
+        let kernel_ctors = [
+            ("Prelude", "SchemaError", "SchemaError", "schema_error"),
+            ("Codec", "ExportError", "ExportError", "export_error"),
+            ("JsonPatch", "PatchError", "PatchError", "patch_error"),
+            ("JsonPatch", "Operation", "Add", "patch_add"),
+            ("JsonPatch", "Operation", "Remove", "patch_remove"),
+            ("JsonPatch", "Operation", "Replace", "patch_replace"),
+            ("Fln", "Value", "Unit", "fln_Unit"),
+            ("Fln", "Value", "Bool", "fln_Bool"),
+            ("Fln", "Value", "Int", "fln_Int"),
+            ("Fln", "Value", "BigInt", "fln_BigInt"),
+            ("Fln", "Value", "Float", "fln_Float"),
+            ("Fln", "Value", "String", "fln_String"),
+            ("Fln", "Value", "Tuple", "fln_Tuple"),
+            ("Fln", "Value", "List", "fln_List"),
+            ("Fln", "Value", "Record", "fln_Record"),
+            ("Fln", "Value", "Constructor", "fln_Constructor"),
+            ("Fln", "NumSuffix", "I8", "fln_suf_I8"),
+            ("Fln", "NumSuffix", "I16", "fln_suf_I16"),
+            ("Fln", "NumSuffix", "I32", "fln_suf_I32"),
+            ("Fln", "NumSuffix", "I64", "fln_suf_I64"),
+            ("Fln", "NumSuffix", "U8", "fln_suf_U8"),
+            ("Fln", "NumSuffix", "U16", "fln_suf_U16"),
+            ("Fln", "NumSuffix", "U32", "fln_suf_U32"),
+            ("Fln", "NumSuffix", "U64", "fln_suf_U64"),
+            ("Fln", "NumSuffix", "F32", "fln_suf_F32"),
+        ];
+        for (module, ty, name, field) in kernel_ctors {
+            if let Some(c) = self.named(module, ty, name) {
+                set(field, self.constructor(c, span));
+            }
+        }
         if let Some(read) = self.assertion_message(span) {
             set("assertion_message", read);
         }
