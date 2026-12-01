@@ -28,20 +28,41 @@ module StatusAddon.Main exposing (
   trigger_coalesced_burst,
   trigger_mapped_error,
   try_protected_show,
+  ui_bump_counter_badge,
+  ui_click_counter_inc,
+  ui_click_counter_reset,
+  ui_close_counter,
+  ui_close_roster,
+  ui_flush_roster,
+  ui_insert_roster_row,
+  ui_mount_counter,
+  ui_mount_roster,
+  ui_remove_roster_row,
+  ui_reorder_roster_burst,
+  ui_roster_row_count,
+  ui_roster_row_frame,
+  ui_scroll_roster,
+  ui_submit_roster_input,
+  ui_type_roster_filter,
   validate_saved_vars,
 )
 
+import List
+import Option
 import Ref
 import StatusAddon.PerfBench
 import StatusAddon.Settings
+import StatusAddon.UiShowcase
 import Wow.Client
 import Wow.Errors
 import Wow.Events
+import Wow.Frame
 import Wow.SavedVars
 import Wow.Security
 import Wow.Slash
 import Wow.Timer
 import Wow.Ui
+import Wow.UiHost
 
 type alias TrackingSubs = {
   zone_sub : Wow.Events.Subscription
@@ -395,6 +416,166 @@ let run_reentrant_pool_probe () = StatusAddon.PerfBench.run_reentrant_pool_probe
 @export "run_secret_protected_probe"
 run_secret_protected_probe : Unit ->{} String
 let run_secret_protected_probe () = StatusAddon.PerfBench.run_secret_protected_probe ()
+
+read_counter_slot : Unit ->{} Option StatusAddon.UiShowcase.CounterSession
+let read_counter_slot () =
+  let slot : Option (Option StatusAddon.UiShowcase.CounterSession) =
+    Wow.Errors.get_slot "ui_counter"
+  Option.with_default None slot
+
+read_roster_slot : Unit ->{} Option StatusAddon.UiShowcase.RosterSession
+let read_roster_slot () =
+  let slot : Option (Option StatusAddon.UiShowcase.RosterSession) = Wow.Errors.get_slot "ui_roster"
+  Option.with_default None slot
+
+nth_frame_or_parent : Int -> List Wow.Frame.Frame ->{} Wow.Frame.Frame
+let rec nth_frame_or_parent idx xs =
+  match xs with
+  | [] -> Wow.Frame.ui_parent ()
+  | [f, ...rest] -> if idx <= 0 then f else nth_frame_or_parent (idx - 1) rest
+
+@export "ui_mount_counter"
+ui_mount_counter : Int ->{} String
+let ui_mount_counter start =
+  let rt = boot_runtime ()
+  let sess = StatusAddon.UiShowcase.mount_counter rt.bus start
+  Wow.Errors.set_slot "ui_counter" (Some sess)
+  StatusAddon.UiShowcase.counter_summary sess
+
+@export "ui_click_counter_inc"
+ui_click_counter_inc : Unit ->{} String
+let ui_click_counter_inc () =
+  match read_counter_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    let _ = StatusAddon.UiShowcase.click_counter_inc sess
+    StatusAddon.UiShowcase.counter_summary sess
+
+@export "ui_click_counter_reset"
+ui_click_counter_reset : Unit ->{} String
+let ui_click_counter_reset () =
+  match read_counter_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    let _ = StatusAddon.UiShowcase.click_counter_reset sess
+    StatusAddon.UiShowcase.counter_summary sess
+
+@export "ui_bump_counter_badge"
+ui_bump_counter_badge : String ->{} String
+let ui_bump_counter_badge label =
+  match read_counter_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.bump_shared_badge sess label
+    StatusAddon.UiShowcase.counter_summary sess
+
+@export "ui_close_counter"
+ui_close_counter : Unit ->{} String
+let ui_close_counter () =
+  match read_counter_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.close_counter sess
+    let summary = StatusAddon.UiShowcase.counter_summary sess
+    let cleared : Option StatusAddon.UiShowcase.CounterSession = None
+    Wow.Errors.set_slot "ui_counter" cleared
+    summary
+
+@export "ui_mount_roster"
+ui_mount_roster : Unit ->{} String
+let ui_mount_roster () =
+  let sess = StatusAddon.UiShowcase.mount_roster ()
+  Wow.Errors.set_slot "ui_roster" (Some sess)
+  StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_roster_row_count"
+ui_roster_row_count : Unit ->{} Int
+let ui_roster_row_count () =
+  match read_roster_slot () with
+  | None -> 0
+  | Some sess -> List.length (StatusAddon.UiShowcase.roster_row_frames sess)
+
+@export "ui_roster_row_frame"
+ui_roster_row_frame : Int ->{} Wow.Frame.Frame
+let ui_roster_row_frame index =
+  match read_roster_slot () with
+  | None -> Wow.Frame.ui_parent ()
+  | Some sess -> nth_frame_or_parent index (StatusAddon.UiShowcase.roster_row_frames sess)
+
+@export "ui_reorder_roster_burst"
+ui_reorder_roster_burst : Unit ->{} String
+let ui_reorder_roster_burst () =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.reorder_roster_burst sess
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_flush_roster"
+ui_flush_roster : Unit ->{} String
+let ui_flush_roster () =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    Wow.UiHost.flush_commits_now (Wow.Ui.host_env_of sess.app)
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_remove_roster_row"
+ui_remove_roster_row : String ->{} String
+let ui_remove_roster_row row_id =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.remove_roster_row sess row_id
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_insert_roster_row"
+ui_insert_roster_row : String -> String -> Int ->{} String
+let ui_insert_roster_row row_id label score =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.insert_roster_row sess row_id label score
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_type_roster_filter"
+ui_type_roster_filter : String ->{} String
+let ui_type_roster_filter text =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    let _ = StatusAddon.UiShowcase.type_roster_filter sess text
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_submit_roster_input"
+ui_submit_roster_input : Unit ->{} String
+let ui_submit_roster_input () =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    let _ = StatusAddon.UiShowcase.submit_roster_input sess
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_scroll_roster"
+ui_scroll_roster : Float ->{} String
+let ui_scroll_roster offset =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    let _ = StatusAddon.UiShowcase.scroll_roster sess offset
+    StatusAddon.UiShowcase.roster_summary sess
+
+@export "ui_close_roster"
+ui_close_roster : Unit ->{} String
+let ui_close_roster () =
+  match read_roster_slot () with
+  | None -> "unmounted"
+  | Some sess ->
+    StatusAddon.UiShowcase.close_roster sess
+    let summary = StatusAddon.UiShowcase.roster_summary sess
+    let cleared : Option StatusAddon.UiShowcase.RosterSession = None
+    Wow.Errors.set_slot "ui_roster" cleared
+    summary
 
 main : Unit ->{} Unit
 let main () =

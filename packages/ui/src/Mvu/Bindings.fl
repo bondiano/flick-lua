@@ -1,0 +1,476 @@
+/// Event-binding table, attribute/property diffing, and node metadata helpers
+/// for `Mvu.Reconcile`.
+module Mvu.Bindings exposing (
+  HandlerSlot,
+  NodeTag(..),
+  ReconcileCtx,
+  active_binding_count,
+  children_of_node,
+  compact_slots,
+  create_ctx,
+  create_host_for,
+  node_tag_eq,
+  props_of_node,
+  release_bindings,
+  revoke_ctx,
+  sync_attrs,
+  sync_events,
+  sync_props,
+  sync_text,
+  tag_of_node,
+)
+
+import List
+import Mvu.Host
+import Mvu.Style
+import Mvu.Tree
+import Ref
+
+/// Structural tag identifying a portable `Mvu.Tree.Node` variant.
+type NodeTag =
+  | TagText
+  | TagButton
+  | TagInput
+  | TagStack
+  | TagRow
+  | TagScroll
+  | TagList
+  | TagImage
+  | TagWeb String
+
+/// Mutable event-handler slot updated in place across renders.
+type alias HandlerSlot msg = {
+  id : Mvu.Host.BindingId
+  ev_kind : Mvu.Host.EventKind
+  active : Ref Bool
+  invoke : Ref (Mvu.Host.EventPayload -> Option msg)
+}
+
+/// Root-scoped reconciliation context owning the `Host` and event dispatch table.
+type alias ReconcileCtx h msg = {
+  host : Mvu.Host.Host h
+  emit : msg ->{} Unit
+  revoked : Ref Bool
+  next_binding : Ref Int
+  slots : Ref (List (HandlerSlot msg))
+  sink : Mvu.Host.EventSink
+}
+
+event_kind_tag : Mvu.Host.EventKind -> Int
+let event_kind_tag ev_kind =
+  match ev_kind with
+  | Mvu.Host.KindClick -> 0
+  | Mvu.Host.KindInput -> 1
+  | Mvu.Host.KindSubmit -> 2
+  | Mvu.Host.KindScroll -> 3
+
+event_kind_eq : Mvu.Host.EventKind -> Mvu.Host.EventKind -> Bool
+let event_kind_eq a b = event_kind_tag a == event_kind_tag b
+
+node_tag_id : NodeTag -> Int
+let node_tag_id tag =
+  match tag with
+  | TagText -> 0
+  | TagButton -> 1
+  | TagInput -> 2
+  | TagStack -> 3
+  | TagRow -> 4
+  | TagScroll -> 5
+  | TagList -> 6
+  | TagImage -> 7
+  | TagWeb _ -> 8
+
+/// Structural equality on `NodeTag`.
+node_tag_eq : NodeTag -> NodeTag -> Bool
+let node_tag_eq a b =
+  match (a, b) with
+  | (TagWeb x, TagWeb y) -> x == y
+  | _ -> node_tag_id a == node_tag_id b
+
+/// Computes the `NodeTag` of `node`.
+tag_of_node : Mvu.Tree.Node msg -> NodeTag
+let tag_of_node node =
+  match node with
+  | Mvu.Tree.VText _ _ -> TagText
+  | Mvu.Tree.VButton _ _ -> TagButton
+  | Mvu.Tree.VInput _ -> TagInput
+  | Mvu.Tree.VStack dir _ _ ->
+    match dir with
+    | Mvu.Style.Vertical -> TagStack
+    | Mvu.Style.Horizontal -> TagRow
+  | Mvu.Tree.VScroll _ _ -> TagScroll
+  | Mvu.Tree.VList _ _ -> TagList
+  | Mvu.Tree.VImage _ _ _ -> TagImage
+  | Mvu.Tree.VWeb name _ _ -> TagWeb name
+
+find_slot : Mvu.Host.BindingId -> List (HandlerSlot msg) -> Option (HandlerSlot msg)
+let rec find_slot id slots =
+  match slots with
+  | [] -> None
+  | [s, ...rest] -> if s.id == id then Some s else find_slot id rest
+
+count_active_slots : List (HandlerSlot msg) ->{} Int
+let rec count_active_slots slots =
+  match slots with
+  | [] -> 0
+  | [s, ...rest] ->
+    let tail = count_active_slots rest
+    if Ref.get s.active then tail + 1 else tail
+
+/// Retains only active `HandlerSlot`s.
+compact_slots : List (HandlerSlot msg) ->{} List (HandlerSlot msg)
+let rec compact_slots slots =
+  match slots with
+  | [] -> []
+  | [s, ...rest] ->
+    let tail = compact_slots rest
+    if Ref.get s.active then [s] ++ tail else tail
+
+dispatch_active_slot :
+  (msg ->{} Unit) -> HandlerSlot msg -> Mvu.Host.EventPayload ->{} Mvu.Host.DefaultDecision
+let dispatch_active_slot emit slot payload =
+  if Ref.get slot.active then
+    let handler = Ref.get slot.invoke
+    match handler payload with
+    | None -> ()
+    | Some msg -> emit msg
+  Mvu.Host.AllowDefault
+
+/// Creates a root reconciliation context and binds its `EventSink`.
+create_ctx : Mvu.Host.Host h -> (msg ->{} Unit) ->{} ReconcileCtx h msg
+let create_ctx host emit =
+  let revoked = Ref.make false
+  let next_binding = Ref.make 0
+  let slots : Ref (List (HandlerSlot msg)) = Ref.make []
+  let sink = {
+    dispatch = fun id payload ->
+      if Ref.get revoked then
+        Mvu.Host.AllowDefault
+      else
+        match find_slot id (Ref.get slots) with
+        | None -> Mvu.Host.AllowDefault
+        | Some slot -> dispatch_active_slot emit slot payload
+  }
+  {
+    host = host
+    emit = emit
+    revoked = revoked
+    next_binding = next_binding
+    slots = slots
+    sink = sink
+  }
+
+/// Number of currently live event bindings in `ctx`.
+active_binding_count : ReconcileCtx h msg ->{} Int
+let active_binding_count ctx = count_active_slots (Ref.get ctx.slots)
+
+deactivate_slots : List (HandlerSlot msg) ->{} Unit
+let rec deactivate_slots xs =
+  match xs with
+  | [] -> ()
+  | [s, ...rest] ->
+    Ref.set s.active false
+    deactivate_slots rest
+
+/// Revokes `ctx` so all in-flight or stray callbacks become inert immediately.
+revoke_ctx : ReconcileCtx h msg ->{} Unit
+let revoke_ctx ctx =
+  Ref.set ctx.revoked true
+  deactivate_slots (Ref.get ctx.slots)
+  Ref.set ctx.slots []
+
+lookup_prop : String -> List (String, Mvu.Host.PropValue) -> Option Mvu.Host.PropValue
+let rec lookup_prop key pairs =
+  match pairs with
+  | [] -> None
+  | [(k, v), ...rest] -> if k == key then Some v else lookup_prop key rest
+
+apply_changed_props :
+  Mvu.Host.Host h ->
+  h ->
+  List (String, Mvu.Host.PropValue) ->
+  List (String, Mvu.Host.PropValue) ->{}
+  Unit
+let rec apply_changed_props host node prev next =
+  match next with
+  | [] -> ()
+  | [(k, v), ...rest] ->
+    let same =
+      match lookup_prop k prev with
+      | Some old_v -> Mvu.Tree.prop_value_eq old_v v
+      | None -> false
+    if not same then host.set_prop node k v
+    apply_changed_props host node prev rest
+
+/// Writes only changed property slots onto `node`.
+sync_props :
+  Mvu.Host.Host h ->
+  h ->
+  Ref (List (String, Mvu.Host.PropValue)) ->
+  List (String, Mvu.Host.PropValue) ->{}
+  Unit
+let sync_props host node cell next =
+  let prev = Ref.get cell
+  apply_changed_props host node prev next
+  Ref.set cell next
+
+lookup_attr : String -> List (String, String) -> Option String
+let rec lookup_attr key pairs =
+  match pairs with
+  | [] -> None
+  | [(k, v), ...rest] -> if k == key then Some v else lookup_attr key rest
+
+clear_removed_attrs :
+  Mvu.Host.Host h -> h -> List (String, String) -> List (String, String) ->{} Unit
+let rec clear_removed_attrs host node prev next =
+  match prev with
+  | [] -> ()
+  | [(k, _), ...rest] ->
+    let _ =
+      match lookup_attr k next with
+      | Some _ -> ()
+      | None -> host.set_attr node k None
+    clear_removed_attrs host node rest next
+
+apply_changed_attrs :
+  Mvu.Host.Host h -> h -> List (String, String) -> List (String, String) ->{} Unit
+let rec apply_changed_attrs host node prev next =
+  match next with
+  | [] -> ()
+  | [(k, v), ...rest] ->
+    let same =
+      match lookup_attr k prev with
+      | Some old_v -> old_v == v
+      | None -> false
+    if not same then host.set_attr node k (Some v)
+    apply_changed_attrs host node prev rest
+
+/// Synchronizes web attributes, clearing removed keys and writing changed values.
+sync_attrs : Mvu.Host.Host h -> h -> Ref (List (String, String)) -> List (String, String) ->{} Unit
+let sync_attrs host node cell next =
+  let prev = Ref.get cell
+  clear_removed_attrs host node prev next
+  apply_changed_attrs host node prev next
+  Ref.set cell next
+
+/// Writes `next` text onto `node` only when it differs from `cell`.
+sync_text : Mvu.Host.Host h -> h -> Ref (Option String) -> String ->{} Unit
+let sync_text host node cell next =
+  let unchanged =
+    match Ref.get cell with
+    | Some prev -> prev == next
+    | None -> false
+  if not unchanged then
+    host.set_text node next
+    Ref.set cell (Some next)
+
+layout_props_list :
+  Mvu.Style.Direction -> Mvu.Style.LayoutProps -> List (String, Mvu.Host.PropValue)
+let layout_props_list dir layout = [
+  ("direction", Mvu.Host.PropDirection dir),
+  ("gap", Mvu.Host.PropSpace layout.gap),
+  ("padding", Mvu.Host.PropSpace layout.padding),
+  ("width", Mvu.Host.PropSize layout.width),
+  ("height", Mvu.Host.PropSize layout.height),
+  ("align", Mvu.Host.PropAlign layout.align),
+]
+
+click_decoder : msg -> Mvu.Host.EventPayload -> Option msg
+let click_decoder msg ev =
+  match ev with
+  | Mvu.Host.EvClick -> Some msg
+  | _ -> None
+
+input_decoder : (String -> msg) -> Mvu.Host.EventPayload -> Option msg
+let input_decoder to_msg ev =
+  match ev with
+  | Mvu.Host.EvInput text -> Some (to_msg text)
+  | _ -> None
+
+submit_decoder : (String -> msg) -> Mvu.Host.EventPayload -> Option msg
+let submit_decoder to_msg ev =
+  match ev with
+  | Mvu.Host.EvSubmit text -> Some (to_msg text)
+  | _ -> None
+
+scroll_decoder : (Float -> msg) -> Mvu.Host.EventPayload -> Option msg
+let scroll_decoder to_msg ev =
+  match ev with
+  | Mvu.Host.EvScroll offset -> Some (to_msg offset)
+  | _ -> None
+
+button_handlers :
+  Mvu.Tree.ButtonProps msg -> List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg)
+let button_handlers props =
+  if props.disabled then
+    []
+  else
+    match props.on_click with
+    | None -> []
+    | Some msg -> [(Mvu.Host.KindClick, click_decoder msg)]
+
+input_handlers :
+  Mvu.Tree.InputProps msg -> List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg)
+let input_handlers props =
+  if props.disabled then
+    []
+  else
+    let inp =
+      match props.on_input with
+      | None -> []
+      | Some to_msg -> [(Mvu.Host.KindInput, input_decoder to_msg)]
+    let sub =
+      match props.on_submit with
+      | None -> []
+      | Some to_msg -> [(Mvu.Host.KindSubmit, submit_decoder to_msg)]
+    List.append inp sub
+
+scroll_handlers :
+  Mvu.Tree.ScrollProps msg -> List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg)
+let scroll_handlers props =
+  match props.on_scroll with
+  | None -> []
+  | Some to_msg -> [(Mvu.Host.KindScroll, scroll_decoder to_msg)]
+
+desired_handlers :
+  Mvu.Tree.Node msg -> List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg)
+let desired_handlers node =
+  match node with
+  | Mvu.Tree.VButton props _ -> button_handlers props
+  | Mvu.Tree.VInput props -> input_handlers props
+  | Mvu.Tree.VScroll props _ -> scroll_handlers props
+  | _ -> []
+
+same_binding_kinds :
+  List Mvu.Host.RenderBinding ->
+  List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg) ->
+  Bool
+let rec same_binding_kinds current desired =
+  match (current, desired) with
+  | ([], []) -> true
+  | ([b, ...br], [(k, _), ...dr]) -> event_kind_eq b.ev_kind k && same_binding_kinds br dr
+  | _ -> false
+
+update_in_place_slots :
+  List (HandlerSlot msg) ->
+  List Mvu.Host.RenderBinding ->
+  List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg) ->{}
+  Unit
+let rec update_in_place_slots slots current desired =
+  match (current, desired) with
+  | ([b, ...br], [(_, fn_cb), ...dr]) ->
+    let _ =
+      match find_slot b.id slots with
+      | Some slot -> Ref.set slot.invoke fn_cb
+      | None -> ()
+    update_in_place_slots slots br dr
+  | _ -> ()
+
+/// Marks every slot referenced by `bindings` inactive.
+release_bindings : ReconcileCtx h msg -> List Mvu.Host.RenderBinding ->{} Unit
+let rec release_bindings ctx bindings =
+  match bindings with
+  | [] -> ()
+  | [b, ...rest] ->
+    let _ =
+      match find_slot b.id (Ref.get ctx.slots) with
+      | Some slot -> Ref.set slot.active false
+      | None -> ()
+    release_bindings ctx rest
+
+alloc_bindings :
+  ReconcileCtx h msg ->
+  List (Mvu.Host.EventKind, Mvu.Host.EventPayload -> Option msg) ->{}
+  List Mvu.Host.RenderBinding
+let rec alloc_bindings ctx desired =
+  match desired with
+  | [] -> []
+  | [(ev_kind, fn_cb), ...rest] ->
+    let id = Ref.get ctx.next_binding + 1
+    Ref.set ctx.next_binding id
+    let slot = {
+      id = id
+      ev_kind = ev_kind
+      active = Ref.make true
+      invoke = Ref.make fn_cb
+    }
+    Ref.update ctx.slots (fun xs -> List.append xs [slot])
+    let binding = { id = id; ev_kind = ev_kind }
+    [binding] ++ alloc_bindings ctx rest
+
+/// Updates event-handler closures in place when kinds match, or rebinds on `host`.
+sync_events :
+  ReconcileCtx h msg -> h -> Ref (List Mvu.Host.RenderBinding) -> Mvu.Tree.Node msg ->{} Unit
+let sync_events ctx host_node cell node =
+  let current = Ref.get cell
+  let desired = desired_handlers node
+  if same_binding_kinds current desired then
+    update_in_place_slots (Ref.get ctx.slots) current desired
+  else
+    release_bindings ctx current
+    Ref.set ctx.slots (compact_slots (Ref.get ctx.slots))
+    let next_bindings = alloc_bindings ctx desired
+    Ref.set cell next_bindings
+    ctx.host.set_events host_node next_bindings ctx.sink
+
+/// Allocates the underlying host node for `node`.
+create_host_for : Mvu.Host.Host h -> Mvu.Tree.Node msg ->{} (h, Option String)
+let create_host_for host node =
+  match node with
+  | Mvu.Tree.VText _ content -> (host.create_text content, Some content)
+  | Mvu.Tree.VButton _ _ -> (host.create_element Mvu.Host.ElButton, None)
+  | Mvu.Tree.VInput _ -> (host.create_element Mvu.Host.ElInput, None)
+  | Mvu.Tree.VStack dir _ _ ->
+    let el_kind =
+      match dir with
+      | Mvu.Style.Vertical -> Mvu.Host.ElStack
+      | Mvu.Style.Horizontal -> Mvu.Host.ElRow
+    (host.create_element el_kind, None)
+  | Mvu.Tree.VScroll _ _ -> (host.create_element Mvu.Host.ElScroll, None)
+  | Mvu.Tree.VList _ _ -> (host.create_element Mvu.Host.ElList, None)
+  | Mvu.Tree.VImage _ _ _ -> (host.create_element Mvu.Host.ElImage, None)
+  | Mvu.Tree.VWeb tag _ _ -> (host.create_element (Mvu.Host.ElWebTag tag), None)
+
+/// Extracts the typed property list for `node`.
+props_of_node : Mvu.Tree.Node msg -> List (String, Mvu.Host.PropValue)
+let props_of_node node =
+  match node with
+  | Mvu.Tree.VText style _ -> [
+    ("font", Mvu.Host.PropFont style.font),
+    ("color", Mvu.Host.PropColor style.color),
+  ]
+  | Mvu.Tree.VButton props _ -> [
+    ("disabled", Mvu.Host.PropBool props.disabled),
+    ("width", Mvu.Host.PropSize props.width),
+    ("height", Mvu.Host.PropSize props.height),
+  ]
+  | Mvu.Tree.VInput props -> [
+    ("value", Mvu.Host.PropString props.value),
+    ("placeholder", Mvu.Host.PropString props.placeholder),
+    ("disabled", Mvu.Host.PropBool props.disabled),
+    ("width", Mvu.Host.PropSize props.width),
+    ("height", Mvu.Host.PropSize props.height),
+  ]
+  | Mvu.Tree.VStack dir layout _ -> layout_props_list dir layout
+  | Mvu.Tree.VScroll props _ -> [
+    ("width", Mvu.Host.PropSize props.width),
+    ("height", Mvu.Host.PropSize props.height),
+    ("offset_y", Mvu.Host.PropFloat props.offset_y),
+  ]
+  | Mvu.Tree.VList layout _ -> layout_props_list Mvu.Style.Vertical layout
+  | Mvu.Tree.VImage path w h -> [
+    ("src", Mvu.Host.PropString path),
+    ("width", Mvu.Host.PropSize w),
+    ("height", Mvu.Host.PropSize h),
+  ]
+  | Mvu.Tree.VWeb _ _ _ -> []
+
+/// Extracts non-keyed child nodes of `node`.
+children_of_node : Mvu.Tree.Node msg -> List (Mvu.Tree.Node msg)
+let children_of_node node =
+  match node with
+  | Mvu.Tree.VButton _ children -> children
+  | Mvu.Tree.VStack _ _ children -> children
+  | Mvu.Tree.VScroll _ child -> [child]
+  | Mvu.Tree.VWeb _ _ children -> children
+  | _ -> []

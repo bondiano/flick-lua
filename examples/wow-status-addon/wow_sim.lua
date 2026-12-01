@@ -1,6 +1,5 @@
--- Sandboxed PUC-Rio Lua 5.1.5 WoW Addon Simulator for `examples/wow-status-addon`.
--- NOTE: This is a deterministic Lua 5.1.5 simulator harness, NOT a live
--- Blizzard World of Warcraft client binary.
+-- Sandboxed PUC-Rio Lua 5.1.5 WoW Addon Simulator for `examples/wow-status-addon`
+-- (SavedVariables migrations, reload, events, scopes, slash commands, combat & secrets, sourcemaps).
 --
 -- Usage: lua examples/wow-status-addon/wow_sim.lua <dist_dir> <profile> <expected_fault_line>
 
@@ -8,319 +7,15 @@ local dist_dir = assert(arg[1], "missing dist_dir")
 local profile = assert(arg[2], "missing profile")
 local expected_fault_line = assert(tonumber(arg[3]), "missing expected_fault_line")
 
-local expected_interface = profile == "wow-retail" and 120105 or 16001
-local expected_ver = profile == "wow-retail" and "12.1.5" or "1.60.1"
-local expected_build = profile == "wow-retail" and "70961" or "71037"
-
-local function read_all(path)
-  local f = assert(io.open(path, "rb"), "cannot open " .. path)
-  local text = f:read("*a")
-  f:close()
-  return text
-end
-
-local function parse_toc(toc_path)
-  local text = read_all(toc_path)
-  local meta = {}
-  local files = {}
-  for line in (text .. "\n"):gmatch("([^\r\n]*)\r?\n") do
-    local key, val = line:match("^##%s*([^:]+):%s*(.*)$")
-    if key then
-      meta[key] = val
-    elseif line:match("%S") and not line:match("^#") then
-      files[#files + 1] = line
-    end
-  end
-  return meta, files
-end
-
-local function deep_copy_plain(v)
-  if type(v) ~= "table" then
-    return v
-  end
-  local out = {}
-  for k, val in pairs(v) do
-    out[k] = deep_copy_plain(val)
-  end
-  return out
-end
-
-local function assert_eq(actual, expected, label)
-  if actual ~= expected then
-    error(label .. ": expected `" .. tostring(expected) .. "`, got `" .. tostring(actual) .. "`", 2)
-  end
-end
-
--- Creates a stripped WoW-like Lua 5.1 sandbox (no io/os/debug/package/require/loadfile/dofile)
--- and loads all `.lua` files from `toc_files` in exact `.toc` order with `("FlickStatus", ns)`.
-local function boot_session(toc_files, initial_saved_vars, meta)
-  local frames = {}
-  local timers = {}
-  local state = {
-    in_combat = false,
-    zone = "Dornogal",
-    unit_secret = false,
-    unit_name = "Arthas",
-    secret_values = {},
-    secret_tables = {},
-    now = 100.0,
-  }
-
-  local env = {
-    assert = assert,
-    error = error,
-    ipairs = ipairs,
-    next = next,
-    pairs = pairs,
-    pcall = pcall,
-    xpcall = xpcall,
-    rawequal = rawequal,
-    rawget = rawget,
-    rawset = rawset,
-    select = select,
-    setmetatable = setmetatable,
-    getmetatable = getmetatable,
-    tonumber = tonumber,
-    tostring = tostring,
-    type = type,
-    unpack = unpack,
-    print = print,
-    newproxy = newproxy,
-    math = math,
-    string = {
-      byte = string.byte,
-      char = string.char,
-      find = string.find,
-      format = string.format,
-      gmatch = string.gmatch,
-      gsub = string.gsub,
-      len = string.len,
-      lower = string.lower,
-      match = string.match,
-      rep = string.rep,
-      reverse = string.reverse,
-      sub = string.sub,
-      upper = string.upper,
-    },
-    table = table,
-    coroutine = coroutine,
-    SlashCmdList = {},
-  }
-  env._G = env
-
-  -- Simulate WoW's debugstack() without exposing Lua's debug library to addon code.
-  local host_traceback = debug.traceback
-  env.debugstack = function(start)
-    return host_traceback("", (start or 1) + 1)
-  end
-
-  local function make_font_string()
-    local fs = { _text = nil }
-    function fs:SetText(t) self._text = t end
-    function fs:GetText() return self._text end
-    return fs
-  end
-
-  local function make_frame(frame_type, name, parent)
-    local f = {
-      _type = frame_type,
-      _name = name,
-      _parent = parent,
-      _events = {},
-      _scripts = {},
-      _shown = true,
-      _protected = false,
-      _size = { 0, 0 },
-      _points = {},
-    }
-    function f:RegisterEvent(ev)
-      self._events[ev] = true
-      return true
-    end
-    function f:UnregisterEvent(ev)
-      self._events[ev] = nil
-      return true
-    end
-    function f:UnregisterAllEvents()
-      self._events = {}
-    end
-    function f:SetScript(kind, fn)
-      self._scripts[kind] = fn
-    end
-    function f:GetScript(kind)
-      return self._scripts[kind]
-    end
-    function f:Show()
-      if self._protected and state.in_combat then
-        error("ADDON_ACTION_BLOCKED: Frame:Show() during combat lockdown")
-      end
-      self._shown = true
-    end
-    function f:Hide()
-      if self._protected and state.in_combat then
-        error("ADDON_ACTION_BLOCKED: Frame:Hide() during combat lockdown")
-      end
-      self._shown = false
-    end
-    function f:IsShown()
-      return self._shown
-    end
-    function f:IsProtected()
-      return self._protected, self._protected
-    end
-    function f:SetSize(w, h)
-      self._size = { w, h }
-    end
-    function f:SetPoint(pt, x, y)
-      self._points[#self._points + 1] = { pt, x, y }
-    end
-    function f:ClearAllPoints()
-      self._points = {}
-    end
-    function f:CreateFontString()
-      return make_font_string()
-    end
-    frames[#frames + 1] = f
-    if name then
-      env[name] = f
-    end
-    return f
-  end
-
-  local ui_parent = make_frame("Frame", "UIParent", nil)
-
-  env.CreateFrame = function(frame_type, name, parent, _template)
-    return make_frame(frame_type, name, parent)
-  end
-  env.C_UI = {
-    GetUIParent = function() return ui_parent end,
-  }
-  env.C_Timer = {
-    After = function(_sec, cb)
-      timers[#timers + 1] = { cb = cb, cancelled = false, repeating = false }
-    end,
-    NewTimer = function(_sec, cb)
-      local handle = { cb = cb, cancelled = false, repeating = false }
-      function handle:Cancel() self.cancelled = true end
-      function handle:IsCancelled() return self.cancelled end
-      timers[#timers + 1] = handle
-      return handle
-    end,
-    NewTicker = function(_sec, cb, _iters)
-      local handle = { cb = cb, cancelled = false, repeating = true }
-      function handle:Cancel() self.cancelled = true end
-      function handle:IsCancelled() return self.cancelled end
-      timers[#timers + 1] = handle
-      return handle
-    end,
-  }
-  env.C_RestrictedActions = {
-    InCombatLockdown = function() return state.in_combat end,
-    CheckAllowProtectedFunctions = function() return not state.in_combat end,
-  }
-  env.C_CombatLog = {
-    IsCombatLogRestricted = function() return state.in_combat end,
-  }
-  env.C_ChatInfo = {
-    InChatMessagingLockdown = function() return false end,
-  }
-  env.C_AddOns = {
-    GetAddOnMetadata = function(addon, field)
-      if addon == "FlickStatus" then
-        return meta[field]
-      end
-      return nil
-    end,
-    IsAddOnLoaded = function(addon)
-      return addon == "FlickStatus", addon == "FlickStatus"
-    end,
-  }
-  env.GetBuildInfo = function()
-    return expected_ver, expected_build, "Nov 30 2026", expected_interface
-  end
-  env.GetTime = function() return state.now end
-  env.GetZoneText = function() return state.zone end
-  env.GetRealZoneText = function() return state.zone end
-  env.GetSubZoneText = function() return "" end
-  env.GetRealmName = function() return "Azeroth" end
-  env.UnitName = function(_unit)
-    if state.unit_secret then
-      local tok = { _secret_marker = true }
-      state.secret_values[tok] = true
-      return tok, nil
-    end
-    return state.unit_name, "Azeroth"
-  end
-  env.UnitAffectingCombat = function(_unit)
-    return state.in_combat
-  end
-  env.issecretvalue = function(v)
-    return state.secret_values[v] == true
-  end
-  env.canaccessvalue = function(v)
-    return state.secret_values[v] ~= true
-  end
-  env.canaccesssecrets = function()
-    return false
-  end
-  env.issecrettable = function(v)
-    return state.secret_tables[v] == true
-  end
-  env.canaccesstable = function(v)
-    return state.secret_tables[v] ~= true
-  end
-
-  if initial_saved_vars ~= nil then
-    env.FlickStatusDB = deep_copy_plain(initial_saved_vars)
-  end
-
-  -- Load every .lua chunk in exact .toc order with WoW-style chunk names and stripped env.
-  local ns = {}
-  for i = 1, #toc_files do
-    local rel = toc_files[i]
-    if rel:match("%.lua$") then
-      local code = read_all(dist_dir .. "/" .. rel)
-      local chunk_name = "@Interface\\AddOns\\FlickStatus\\" .. rel:gsub("/", "\\")
-      local fn, err = loadstring(code, chunk_name)
-      assert(fn, "failed to load " .. rel .. ": " .. tostring(err))
-      setfenv(fn, env)
-      fn("FlickStatus", ns)
-    end
-  end
-
-  local function dispatch_event(event, a1, a2)
-    for i = 1, #frames do
-      local f = frames[i]
-      if f._events[event] and type(f._scripts.OnEvent) == "function" then
-        f._scripts.OnEvent(f, event, a1, a2)
-      end
-    end
-  end
-
-  local function count_frame_registrations(event)
-    local n = 0
-    for i = 1, #frames do
-      if frames[i]._events[event] then
-        n = n + 1
-      end
-    end
-    return n
-  end
-
-  return {
-    env = env,
-    ns = ns,
-    state = state,
-    frames = frames,
-    timers = timers,
-    dispatch_event = dispatch_event,
-    count_frame_registrations = count_frame_registrations,
-  }
-end
+local script_dir = arg[0]:match("^(.*)[/\\][^/\\]+$") or "."
+local H = dofile(script_dir .. "/wow_sim_env.lua")
+local assert_eq = H.assert_eq
+local deep_copy_plain = H.deep_copy_plain
+local info = H.profile_info(profile)
 
 -- 1. Parse and verify .toc headers
-local meta, toc_files = parse_toc(dist_dir .. "/FlickStatus.toc")
-assert_eq(tonumber(meta["Interface"]), expected_interface, "toc Interface")
+local meta, toc_files = H.parse_toc(dist_dir .. "/FlickStatus.toc")
+assert_eq(tonumber(meta["Interface"]), info.expected_interface, "toc Interface")
 assert_eq(meta["SavedVariables"], "FlickStatusDB", "toc SavedVariables")
 assert_eq(meta["SavedVariablesPerCharacter"], "FlickStatusCharDB", "toc SavedVariablesPerCharacter")
 assert_eq(meta["X-Flick-Profile"], profile, "toc X-Flick-Profile")
@@ -336,12 +31,15 @@ assert(has_exports, "toc must list _flick/exports.lua")
 assert(has_xml, "toc must list ui/StatusPanel.xml")
 
 -- 2. Boot session 1 with v1 SavedVariables -> verify v1->v2 migration & event delivery
-local s1 = boot_session(toc_files, { schema_version = 1, enabled = true, prefix = "Raid" }, meta)
+local s1 = H.boot_session(dist_dir, profile, toc_files, { schema_version = 1, enabled = true, prefix = "Raid" }, meta)
 assert(s1.env.io == nil and s1.env.os == nil and s1.env.debug == nil and s1.env.require == nil, "sandbox must strip io/os/debug/require")
 assert_eq(s1.ns.addon_name, "FlickStatus", "ns.addon_name")
 
 local boot_msg = s1.ns.exports.init_addon()
-assert(boot_msg:find("booted:FlickStatus:" .. expected_ver .. "." .. expected_build .. ":" .. tostring(expected_interface), 1, true), "boot_msg: " .. boot_msg)
+assert(
+  boot_msg:find("booted:FlickStatus:" .. info.expected_ver .. "." .. info.expected_build .. ":" .. tostring(info.expected_interface), 1, true),
+  "boot_msg: " .. boot_msg
+)
 
 s1.dispatch_event("ADDON_LOADED", "FlickStatus")
 s1.dispatch_event("PLAYER_LOGIN")
@@ -355,7 +53,7 @@ assert_eq(s1.ns.exports.validate_saved_vars(), "ok", "saved vars plain validatio
 
 -- 3. Simulated /reload: fresh Lua sandbox with persisted v2 SavedVariables
 local persisted = deep_copy_plain(s1.env.FlickStatusDB)
-local s2 = boot_session(toc_files, persisted, meta)
+local s2 = H.boot_session(dist_dir, profile, toc_files, persisted, meta)
 s2.ns.exports.init_addon()
 s2.dispatch_event("ADDON_LOADED", "FlickStatus")
 s2.dispatch_event("PLAYER_LOGIN")
@@ -441,4 +139,4 @@ local expected_loc = "src/StatusAddon/Main.fl:" .. tostring(expected_fault_line)
 assert(mapped_err:find(expected_loc, 1, true), "expected mapped location `" .. expected_loc .. "` in: " .. mapped_err)
 assert(mapped_err:find("deliberate status fault", 1, true), "expected fault message in: " .. mapped_err)
 
-print("PASS wow_sim (" .. profile .. ", interface=" .. tostring(expected_interface) .. ", fault=" .. expected_loc .. ")")
+print("PASS wow_sim (" .. profile .. ", interface=" .. tostring(info.expected_interface) .. ", fault=" .. expected_loc .. ")")

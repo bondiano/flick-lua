@@ -1,0 +1,696 @@
+/// Typed World of Warcraft interactive widget handles (`Button`, `EditBox`,
+/// `ScrollFrame`, `Texture`) and relative layout/font/script helpers built on
+/// `flick.lua-ffi` (`^0.1.0`).
+///
+/// All host widgets cross FFI as uninhabited nominal handles preserving Lua
+/// table/userdata identity; no user-defined Flick ADTs cross `foreign`.
+@when "lua && (wow-retail || wow-forever)"
+module Wow.Widgets exposing (
+  Button,
+  EditBox,
+  ScrollFrame,
+  Texture,
+  button_as_frame,
+  button_clear_scripts,
+  button_click,
+  button_get_text,
+  button_has_scripts,
+  button_is_enabled,
+  button_set_enabled,
+  button_set_normal_font,
+  button_set_on_click,
+  button_set_text,
+  create_button,
+  create_edit_box,
+  create_scroll_frame,
+  create_texture,
+  edit_box_as_frame,
+  edit_box_clear_scripts,
+  edit_box_fire_enter,
+  edit_box_fire_user_input,
+  edit_box_get_text,
+  edit_box_has_scripts,
+  edit_box_set_enabled,
+  edit_box_set_font_object,
+  edit_box_set_on_enter,
+  edit_box_set_on_input,
+  edit_box_set_text,
+  font_string_clear_points,
+  font_string_fill_parent,
+  font_string_set_font_object,
+  font_string_set_text_color,
+  frame_get_height,
+  frame_get_point_count,
+  frame_get_width,
+  frame_has_any_script,
+  scroll_as_frame,
+  scroll_clear_scripts,
+  scroll_get_vertical,
+  scroll_has_scripts,
+  scroll_set_child,
+  scroll_set_on_vertical,
+  scroll_set_vertical,
+  set_height,
+  set_parent,
+  set_point_rel,
+  set_width,
+  texture_clear_points,
+  texture_fill_parent,
+  texture_set_path,
+)
+
+import Wow.Frame
+
+/// Opaque WoW `Button` widget handle.
+type Button
+
+/// Opaque WoW `EditBox` widget handle.
+type EditBox
+
+/// Opaque WoW `ScrollFrame` widget handle.
+type ScrollFrame
+
+/// Opaque WoW `Texture` region handle.
+type Texture
+
+foreign module inline """
+local function wow_id(x)
+  return x
+end
+
+local function wow_set_parent(frame, parent)
+  if type(frame.SetParent) == "function" then
+    frame:SetParent(parent)
+  else
+    frame._parent = parent
+  end
+end
+
+local function wow_set_point_rel(frame, point, rel_to, rel_point, x, y)
+  frame:SetPoint(point, rel_to, rel_point, x, y)
+end
+
+local function wow_set_width(frame, w)
+  if type(frame.SetWidth) == "function" then
+    frame:SetWidth(w)
+  else
+    local _, h = 0, 0
+    if type(frame.GetSize) == "function" then
+      _, h = frame:GetSize()
+    end
+    frame:SetSize(w, h or 0)
+  end
+end
+
+local function wow_set_height(frame, h)
+  if type(frame.SetHeight) == "function" then
+    frame:SetHeight(h)
+  else
+    local w = 0
+    if type(frame.GetSize) == "function" then
+      w = frame:GetSize()
+    end
+    frame:SetSize(w or 0, h)
+  end
+end
+
+local function wow_get_width(frame)
+  if type(frame.GetWidth) == "function" then
+    return frame:GetWidth() or 0.0
+  end
+  if type(frame.GetSize) == "function" then
+    local w = frame:GetSize()
+    return w or 0.0
+  end
+  return 0.0
+end
+
+local function wow_get_height(frame)
+  if type(frame.GetHeight) == "function" then
+    return frame:GetHeight() or 0.0
+  end
+  if type(frame.GetSize) == "function" then
+    local _, h = frame:GetSize()
+    return h or 0.0
+  end
+  return 0.0
+end
+
+local function wow_get_point_count(frame)
+  if type(frame.GetNumPoints) == "function" then
+    return frame:GetNumPoints() or 0
+  end
+  if type(frame._points) == "table" then
+    return #frame._points
+  end
+  return 0
+end
+
+local function wow_has_script_slot(widget, name)
+  if type(widget.GetScript) == "function" then
+    local ok, fn = pcall(widget.GetScript, widget, name)
+    return ok and fn ~= nil
+  end
+  return false
+end
+
+local function wow_frame_has_any_script(frame)
+  local names = {
+    "OnEvent",
+    "OnUpdate",
+    "OnClick",
+    "OnTextChanged",
+    "OnEnterPressed",
+    "OnVerticalScroll",
+  }
+  for i = 1, #names do
+    if wow_has_script_slot(frame, names[i]) then
+      return true
+    end
+  end
+  return false
+end
+
+local function wow_fs_fill_parent(fs, parent)
+  if type(fs.ClearAllPoints) == "function" then
+    fs:ClearAllPoints()
+  end
+  if type(fs.SetPoint) == "function" then
+    fs:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    fs:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+  end
+  if type(fs.SetJustifyH) == "function" then
+    fs:SetJustifyH("LEFT")
+  end
+end
+
+local function wow_fs_clear_points(fs)
+  if type(fs.ClearAllPoints) == "function" then
+    fs:ClearAllPoints()
+  end
+end
+
+local function wow_fs_set_font(fs, font_name)
+  if type(fs.SetFontObject) == "function" then
+    pcall(fs.SetFontObject, fs, font_name)
+  else
+    fs._font_object = font_name
+  end
+end
+
+local function wow_fs_set_color(fs, r, g, b, a)
+  if type(fs.SetTextColor) == "function" then
+    fs:SetTextColor(r, g, b, a)
+  else
+    fs._text_color = { r, g, b, a }
+  end
+end
+
+local function wow_create_button(name, parent, template)
+  local btn = CreateFrame("Button", name, parent, template)
+  if type(btn.SetNormalFontObject) == "function" then
+    pcall(btn.SetNormalFontObject, btn, "GameFontNormal")
+  end
+  if type(btn.RegisterForClicks) == "function" then
+    pcall(btn.RegisterForClicks, btn, "AnyUp")
+  end
+  return btn
+end
+
+local function wow_btn_set_text(btn, text)
+  if type(btn.SetText) == "function" then
+    btn:SetText(text)
+  else
+    btn._text = text
+  end
+end
+
+local function wow_btn_get_text(btn)
+  if type(btn.GetText) == "function" then
+    return btn:GetText() or ""
+  end
+  return btn._text or ""
+end
+
+local function wow_btn_set_enabled(btn, enabled)
+  if type(btn.SetEnabled) == "function" then
+    btn:SetEnabled(enabled)
+  elseif enabled and type(btn.Enable) == "function" then
+    btn:Enable()
+  elseif (not enabled) and type(btn.Disable) == "function" then
+    btn:Disable()
+  else
+    btn._enabled = enabled
+  end
+end
+
+local function wow_btn_is_enabled(btn)
+  if type(btn.IsEnabled) == "function" then
+    return btn:IsEnabled() == true
+  end
+  if btn._enabled ~= nil then
+    return btn._enabled == true
+  end
+  return true
+end
+
+local function wow_btn_set_font(btn, font_name)
+  if type(btn.SetNormalFontObject) == "function" then
+    pcall(btn.SetNormalFontObject, btn, font_name)
+  else
+    btn._font_object = font_name
+  end
+end
+
+local function wow_btn_set_on_click(btn, cb)
+  btn:SetScript("OnClick", function(_, mouse_btn)
+    cb(type(mouse_btn) == "string" and mouse_btn or "LeftButton")
+  end)
+end
+
+local function wow_btn_clear_scripts(btn)
+  btn:SetScript("OnClick", nil)
+end
+
+local function wow_btn_has_scripts(btn)
+  return wow_has_script_slot(btn, "OnClick")
+end
+
+local function wow_btn_click(btn)
+  if not wow_btn_is_enabled(btn) then
+    return
+  end
+  if type(btn.Click) == "function" then
+    btn:Click("LeftButton", false)
+  else
+    local fn = btn:GetScript("OnClick")
+    if fn then
+      fn(btn, "LeftButton", false)
+    end
+  end
+end
+
+local function wow_create_edit_box(name, parent, template)
+  local box = CreateFrame("EditBox", name, parent, template)
+  if type(box.SetAutoFocus) == "function" then
+    box:SetAutoFocus(false)
+  end
+  if type(box.SetFontObject) == "function" then
+    pcall(box.SetFontObject, box, "ChatFontNormal")
+  end
+  return box
+end
+
+local function wow_box_set_text(box, text)
+  if type(box.SetText) == "function" then
+    box:SetText(text)
+  else
+    box._text = text
+  end
+end
+
+local function wow_box_get_text(box)
+  if type(box.GetText) == "function" then
+    return box:GetText() or ""
+  end
+  return box._text or ""
+end
+
+local function wow_box_set_enabled(box, enabled)
+  if type(box.SetEnabled) == "function" then
+    box:SetEnabled(enabled)
+  elseif enabled and type(box.Enable) == "function" then
+    box:Enable()
+  elseif (not enabled) and type(box.Disable) == "function" then
+    box:Disable()
+  else
+    box._enabled = enabled
+  end
+end
+
+local function wow_box_set_font(box, font_name)
+  if type(box.SetFontObject) == "function" then
+    pcall(box.SetFontObject, box, font_name)
+  else
+    box._font_object = font_name
+  end
+end
+
+local function wow_box_set_on_input(box, cb)
+  box:SetScript("OnTextChanged", function(self, user_input)
+    if user_input == true then
+      cb(wow_box_get_text(self))
+    end
+  end)
+end
+
+local function wow_box_set_on_enter(box, cb)
+  box:SetScript("OnEnterPressed", function(self)
+    cb(wow_box_get_text(self))
+  end)
+end
+
+local function wow_box_clear_scripts(box)
+  box:SetScript("OnTextChanged", nil)
+  box:SetScript("OnEnterPressed", nil)
+end
+
+local function wow_box_has_scripts(box)
+  return wow_has_script_slot(box, "OnTextChanged")
+    or wow_has_script_slot(box, "OnEnterPressed")
+end
+
+local function wow_box_fire_user_input(box, next_text)
+  wow_box_set_text(box, next_text)
+  local fn = box:GetScript("OnTextChanged")
+  if fn then
+    fn(box, true)
+  end
+end
+
+local function wow_box_fire_enter(box)
+  local fn = box:GetScript("OnEnterPressed")
+  if fn then
+    fn(box)
+  end
+end
+
+local function wow_create_scroll_frame(name, parent, template)
+  return CreateFrame("ScrollFrame", name, parent, template)
+end
+
+local function wow_scroll_set_child(sf, child)
+  if type(sf.SetScrollChild) == "function" then
+    sf:SetScrollChild(child)
+  else
+    sf._scroll_child = child
+  end
+end
+
+local function wow_scroll_set_vertical(sf, offset)
+  if type(sf.SetVerticalScroll) == "function" then
+    sf:SetVerticalScroll(offset)
+  else
+    sf._vscroll = offset
+  end
+end
+
+local function wow_scroll_get_vertical(sf)
+  if type(sf.GetVerticalScroll) == "function" then
+    return sf:GetVerticalScroll() or 0.0
+  end
+  return sf._vscroll or 0.0
+end
+
+local function wow_scroll_set_on_vertical(sf, cb)
+  sf:SetScript("OnVerticalScroll", function(_, offset)
+    cb(tonumber(offset) or 0.0)
+  end)
+end
+
+local function wow_scroll_clear_scripts(sf)
+  sf:SetScript("OnVerticalScroll", nil)
+end
+
+local function wow_scroll_has_scripts(sf)
+  return wow_has_script_slot(sf, "OnVerticalScroll")
+end
+
+local function wow_create_texture(frame, name, layer)
+  if type(frame.CreateTexture) == "function" then
+    return frame:CreateTexture(name, layer or "ARTWORK")
+  end
+  return { _path = "" }
+end
+
+local function wow_tex_set_path(tex, path)
+  if type(tex.SetTexture) == "function" then
+    tex:SetTexture(path)
+  else
+    tex._path = path
+  end
+end
+
+local function wow_tex_fill_parent(tex, parent)
+  if type(tex.ClearAllPoints) == "function" then
+    tex:ClearAllPoints()
+  end
+  if type(tex.SetPoint) == "function" then
+    tex:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+    tex:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", 0, 0)
+  end
+end
+
+local function wow_tex_clear_points(tex)
+  if type(tex.ClearAllPoints) == "function" then
+    tex:ClearAllPoints()
+  end
+end
+"""
+
+/// Upcasts a `Button` handle to its base `Wow.Frame.Frame` identity.
+button_as_frame : Button ->{} Wow.Frame.Frame
+foreign button_as_frame from inline "wow_id"
+  arity 1
+
+/// Upcasts an `EditBox` handle to its base `Wow.Frame.Frame` identity.
+edit_box_as_frame : EditBox ->{} Wow.Frame.Frame
+foreign edit_box_as_frame from inline "wow_id"
+  arity 1
+
+/// Upcasts a `ScrollFrame` handle to its base `Wow.Frame.Frame` identity.
+scroll_as_frame : ScrollFrame ->{} Wow.Frame.Frame
+foreign scroll_as_frame from inline "wow_id"
+  arity 1
+
+/// Reparents `frame` to `parent` (or `nil` when `None`).
+set_parent : Wow.Frame.Frame -> Option Wow.Frame.Frame ->{} Unit
+foreign set_parent from inline "wow_set_parent"
+  arity 2
+  optional 1
+
+/// Anchors `frame` relative to `rel_to` (`frame:SetPoint(point, relTo, relPoint, x, y)`).
+set_point_rel : Wow.Frame.Frame -> String -> Wow.Frame.Frame -> String -> Float -> Float ->{} Unit
+foreign set_point_rel from inline "wow_set_point_rel"
+  arity 6
+
+/// Sets explicit width on `frame`.
+set_width : Wow.Frame.Frame -> Float ->{} Unit
+foreign set_width from inline "wow_set_width"
+  arity 2
+
+/// Sets explicit height on `frame`.
+set_height : Wow.Frame.Frame -> Float ->{} Unit
+foreign set_height from inline "wow_set_height"
+  arity 2
+
+/// Reads the current width of `frame`.
+frame_get_width : Wow.Frame.Frame ->{} Float
+foreign frame_get_width from inline "wow_get_width"
+  arity 1
+
+/// Reads the current height of `frame`.
+frame_get_height : Wow.Frame.Frame ->{} Float
+foreign frame_get_height from inline "wow_get_height"
+  arity 1
+
+/// Reads the number of anchor points currently set on `frame`.
+frame_get_point_count : Wow.Frame.Frame ->{} Int
+foreign frame_get_point_count from inline "wow_get_point_count"
+  arity 1
+
+/// Returns `true` if any UI event/click/input/scroll/update script is attached to `frame`.
+frame_has_any_script : Wow.Frame.Frame ->{} Bool
+foreign frame_has_any_script from inline "wow_frame_has_any_script"
+  arity 1
+
+/// Anchors `FontString` across all edges of `parent` and left-justifies it.
+font_string_fill_parent : Wow.Frame.FontString -> Wow.Frame.Frame ->{} Unit
+foreign font_string_fill_parent from inline "wow_fs_fill_parent"
+  arity 2
+
+/// Clears anchor points on `FontString`.
+font_string_clear_points : Wow.Frame.FontString ->{} Unit
+foreign font_string_clear_points from inline "wow_fs_clear_points"
+  arity 1
+
+/// Applies a named WoW font object (such as `"GameFontNormal"`) to `FontString`.
+font_string_set_font_object : Wow.Frame.FontString -> String ->{} Unit
+foreign font_string_set_font_object from inline "wow_fs_set_font"
+  arity 2
+
+/// Sets RGBA text color on `FontString`.
+font_string_set_text_color : Wow.Frame.FontString -> Float -> Float -> Float -> Float ->{} Unit
+foreign font_string_set_text_color from inline "wow_fs_set_color"
+  arity 5
+
+/// Creates a WoW `Button` widget (`CreateFrame("Button", name, parent, template)`).
+create_button : Option String -> Option Wow.Frame.Frame -> Option String ->{} Button
+foreign create_button from inline "wow_create_button"
+  arity 3
+  optional 0
+  optional 1
+  optional 2
+
+/// Sets button label text.
+button_set_text : Button -> String ->{} Unit
+foreign button_set_text from inline "wow_btn_set_text"
+  arity 2
+
+/// Reads button label text (`""` when unset).
+button_get_text : Button ->{} String
+foreign button_get_text from inline "wow_btn_get_text"
+  arity 1
+
+/// Enables or disables `btn`.
+button_set_enabled : Button -> Bool ->{} Unit
+foreign button_set_enabled from inline "wow_btn_set_enabled"
+  arity 2
+
+/// Returns whether `btn` is enabled.
+button_is_enabled : Button ->{} Bool
+foreign button_is_enabled from inline "wow_btn_is_enabled"
+  arity 1
+
+/// Sets the normal-state font object on `btn`.
+button_set_normal_font : Button -> String ->{} Unit
+foreign button_set_normal_font from inline "wow_btn_set_font"
+  arity 2
+
+/// Attaches an `OnClick` handler to `btn`.
+button_set_on_click : Button -> (String ->{} Unit) ->{} Unit
+foreign button_set_on_click from inline "wow_btn_set_on_click"
+  arity 2
+
+/// Detaches `OnClick` from `btn`.
+button_clear_scripts : Button ->{} Unit
+foreign button_clear_scripts from inline "wow_btn_clear_scripts"
+  arity 1
+
+/// Returns `true` if `btn` currently has an `OnClick` handler attached.
+button_has_scripts : Button ->{} Bool
+foreign button_has_scripts from inline "wow_btn_has_scripts"
+  arity 1
+
+/// Programmatically clicks `btn` when enabled (for deterministic addon tests).
+button_click : Button ->{} Unit
+foreign button_click from inline "wow_btn_click"
+  arity 1
+
+/// Creates a WoW `EditBox` widget with auto-focus disabled.
+create_edit_box : Option String -> Option Wow.Frame.Frame -> Option String ->{} EditBox
+foreign create_edit_box from inline "wow_create_edit_box"
+  arity 3
+  optional 0
+  optional 1
+  optional 2
+
+/// Sets text inside `EditBox`.
+edit_box_set_text : EditBox -> String ->{} Unit
+foreign edit_box_set_text from inline "wow_box_set_text"
+  arity 2
+
+/// Reads current text from `EditBox`.
+edit_box_get_text : EditBox ->{} String
+foreign edit_box_get_text from inline "wow_box_get_text"
+  arity 1
+
+/// Enables or disables `EditBox`.
+edit_box_set_enabled : EditBox -> Bool ->{} Unit
+foreign edit_box_set_enabled from inline "wow_box_set_enabled"
+  arity 2
+
+/// Sets font object on `EditBox`.
+edit_box_set_font_object : EditBox -> String ->{} Unit
+foreign edit_box_set_font_object from inline "wow_box_set_font"
+  arity 2
+
+/// Attaches user-input `OnTextChanged` (`userInput == true`) handler on `EditBox`.
+edit_box_set_on_input : EditBox -> (String ->{} Unit) ->{} Unit
+foreign edit_box_set_on_input from inline "wow_box_set_on_input"
+  arity 2
+
+/// Attaches `OnEnterPressed` submit handler on `EditBox`.
+edit_box_set_on_enter : EditBox -> (String ->{} Unit) ->{} Unit
+foreign edit_box_set_on_enter from inline "wow_box_set_on_enter"
+  arity 2
+
+/// Clears `OnTextChanged` and `OnEnterPressed` scripts on `EditBox`.
+edit_box_clear_scripts : EditBox ->{} Unit
+foreign edit_box_clear_scripts from inline "wow_box_clear_scripts"
+  arity 1
+
+/// Returns `true` if `EditBox` has any input or submit handler attached.
+edit_box_has_scripts : EditBox ->{} Bool
+foreign edit_box_has_scripts from inline "wow_box_has_scripts"
+  arity 1
+
+/// Simulates user typing `text` into `EditBox` (`OnTextChanged(box, true)`).
+edit_box_fire_user_input : EditBox -> String ->{} Unit
+foreign edit_box_fire_user_input from inline "wow_box_fire_user_input"
+  arity 2
+
+/// Simulates pressing Enter inside `EditBox` (`OnEnterPressed(box)`).
+edit_box_fire_enter : EditBox ->{} Unit
+foreign edit_box_fire_enter from inline "wow_box_fire_enter"
+  arity 1
+
+/// Creates a WoW `ScrollFrame` widget.
+create_scroll_frame : Option String -> Option Wow.Frame.Frame -> Option String ->{} ScrollFrame
+foreign create_scroll_frame from inline "wow_create_scroll_frame"
+  arity 3
+  optional 0
+  optional 1
+  optional 2
+
+/// Binds the scrollable content child frame (`sf:SetScrollChild(child)`).
+scroll_set_child : ScrollFrame -> Wow.Frame.Frame ->{} Unit
+foreign scroll_set_child from inline "wow_scroll_set_child"
+  arity 2
+
+/// Sets vertical scroll offset (`sf:SetVerticalScroll(offset)`).
+scroll_set_vertical : ScrollFrame -> Float ->{} Unit
+foreign scroll_set_vertical from inline "wow_scroll_set_vertical"
+  arity 2
+
+/// Reads vertical scroll offset.
+scroll_get_vertical : ScrollFrame ->{} Float
+foreign scroll_get_vertical from inline "wow_scroll_get_vertical"
+  arity 1
+
+/// Attaches `OnVerticalScroll` handler on `ScrollFrame`.
+scroll_set_on_vertical : ScrollFrame -> (Float ->{} Unit) ->{} Unit
+foreign scroll_set_on_vertical from inline "wow_scroll_set_on_vertical"
+  arity 2
+
+/// Clears `OnVerticalScroll` handler on `ScrollFrame`.
+scroll_clear_scripts : ScrollFrame ->{} Unit
+foreign scroll_clear_scripts from inline "wow_scroll_clear_scripts"
+  arity 1
+
+/// Returns `true` if `ScrollFrame` currently has an `OnVerticalScroll` handler.
+scroll_has_scripts : ScrollFrame ->{} Bool
+foreign scroll_has_scripts from inline "wow_scroll_has_scripts"
+  arity 1
+
+/// Creates a `Texture` child region on `frame`.
+create_texture : Wow.Frame.Frame -> Option String -> Option String ->{} Texture
+foreign create_texture from inline "wow_create_texture"
+  arity 3
+  optional 1
+  optional 2
+
+/// Sets texture asset path on `Texture`.
+texture_set_path : Texture -> String ->{} Unit
+foreign texture_set_path from inline "wow_tex_set_path"
+  arity 2
+
+/// Anchors `Texture` across all edges of `parent`.
+texture_fill_parent : Texture -> Wow.Frame.Frame ->{} Unit
+foreign texture_fill_parent from inline "wow_tex_fill_parent"
+  arity 2
+
+/// Clears anchor points on `Texture`.
+texture_clear_points : Texture ->{} Unit
+foreign texture_clear_points from inline "wow_tex_clear_points"
+  arity 1

@@ -1,0 +1,515 @@
+/// Portable MVU UI core: element constructors, command policies, per-component
+/// state loops, message log, and mounted root lifecycle over `Mvu.Host.Host h`.
+module Mvu exposing (
+  ButtonProps,
+  Cmd,
+  Component,
+  InputProps,
+  KeyedRow,
+  LogEntry,
+  MsgSource(..),
+  Next(..),
+  Node,
+  Policy(..),
+  Root,
+  ScrollProps,
+  active_commands,
+  active_subscriptions,
+  button,
+  button_text,
+  close,
+  command,
+  default_button,
+  default_input,
+  default_scroll,
+  dispatch,
+  dispatch_batch,
+  image,
+  input,
+  is_closed,
+  just,
+  keyed,
+  list,
+  live_bindings,
+  log_of,
+  model_of,
+  mount,
+  mount_scoped,
+  row,
+  scroll,
+  simple_component,
+  stack,
+  styled_text,
+  text,
+  with_cmds,
+)
+
+import List
+import Mvu.Host
+import Mvu.Reconcile
+import Mvu.Style
+import Mvu.Sub
+import Mvu.Tree
+import Ref
+import Scope
+
+/// Alias for portable UI view nodes.
+type alias Node msg = Mvu.Tree.Node msg
+
+/// Alias for portable button properties.
+type alias ButtonProps msg = Mvu.Tree.ButtonProps msg
+
+/// Alias for portable text-input properties.
+type alias InputProps msg = Mvu.Tree.InputProps msg
+
+/// Alias for portable scroll-container properties.
+type alias ScrollProps msg = Mvu.Tree.ScrollProps msg
+
+/// Alias for keyed row entries inside `Mvu.list`.
+type alias KeyedRow msg = Mvu.Tree.KeyedRow msg
+
+/// Concurrency policy governing named command declarations.
+type Policy = Exhaust | Latest | Queue Int | Concurrent Int
+
+/// Effectful command starter returning an idempotent cancellation disposer.
+type alias Cmd msg = {
+  name : String
+  policy : Policy
+  run : (msg ->{} Unit) -> (Unit ->{} Unit) ->{} (Unit ->{} Unit)
+}
+
+/// Pure `update` return value: either a `Model` alone or a `Model` paired with commands.
+type Next model msg = ModelOnly model | WithCommands model (List (Cmd msg))
+
+/// Origin of a recorded message in the root's message log.
+type MsgSource = FromHandler | FromCommand | FromSubscription | FromExternal
+
+/// Entry recorded in a root's typed message log.
+type alias LogEntry msg = {
+  seq : Int
+  path : String
+  source : MsgSource
+  message : msg
+}
+
+/// Portable MVU component specification.
+type alias Component props model msg = {
+  name : String
+  init : props ->{} Next model msg
+  update : model -> msg ->{} Next model msg
+  view : model ->{} Node msg
+  subscriptions : model ->{} List (Mvu.Sub.Sub msg)
+}
+
+type alias CmdRun = {
+  id : Int
+  active : Ref Bool
+  cancel : Ref (Unit ->{} Unit)
+}
+
+type alias CmdState msg = {
+  name : String
+  policy : Policy
+  runs : Ref (List CmdRun)
+  queued : Ref (List (Cmd msg))
+}
+
+/// Live mounted root instance.
+type alias Root h model msg = {
+  host : Mvu.Host.Host h
+  container : h
+  path : String
+  update_fn : model -> msg ->{} Next model msg
+  view_fn : model ->{} Node msg
+  subs_fn : model ->{} List (Mvu.Sub.Sub msg)
+  cmd_emit : msg ->{} Unit
+  model : Ref model
+  ctx : Mvu.Reconcile.ReconcileCtx h msg
+  mounted : Ref (Option (Mvu.Reconcile.Mounted h msg))
+  subs : Mvu.Sub.SubManager msg
+  cmds : Ref (List (CmdState msg))
+  next_run_id : Ref Int
+  queue : Ref (List (MsgSource, msg))
+  flushing : Ref Bool
+  dirty_view : Ref Bool
+  closed : Ref Bool
+  seq : Ref Int
+  log : Ref (List (LogEntry msg))
+}
+
+/// Default button properties.
+default_button : ButtonProps msg
+let default_button = Mvu.Tree.default_button
+
+/// Default input properties.
+default_input : InputProps msg
+let default_input = Mvu.Tree.default_input
+
+/// Default scroll properties.
+default_scroll : ScrollProps msg
+let default_scroll = Mvu.Tree.default_scroll
+
+/// Wraps a `Model` transition with zero commands.
+just : model -> Next model msg
+let just model = ModelOnly model
+
+/// Pairs a `Model` transition with a list of commands.
+with_cmds : model -> List (Cmd msg) -> Next model msg
+let with_cmds model cmds = WithCommands model cmds
+
+/// Declares a command under `name` and concurrency `policy`.
+/// `starter` receives `(emit, mark_done)` and returns a cancellation disposer.
+command : String -> Policy -> ((msg ->{} Unit) -> (Unit ->{} Unit) ->{} (Unit ->{} Unit)) -> Cmd msg
+let command name policy starter = {
+  name = name
+  policy = policy
+  run = starter
+}
+
+/// Convenience constructor for components with no subscriptions or commands.
+simple_component :
+  String ->
+  (props ->{} model) ->
+  (model -> msg ->{} model) ->
+  (model ->{} Node msg) ->
+  Component props model msg
+let simple_component name init_fn update_fn view_fn = {
+  name = name
+  init = fun p -> ModelOnly (init_fn p)
+  update = fun m msg -> ModelOnly (update_fn m msg)
+  view = view_fn
+  subscriptions = fun _ -> Mvu.Sub.none
+}
+
+/// Text element with default typography.
+text : String -> Node msg
+let text content = Mvu.Tree.VText Mvu.Style.default_text_style content
+
+/// Text element with explicit `Mvu.Style.TextStyle`.
+styled_text : Mvu.Style.TextStyle -> String -> Node msg
+let styled_text style content = Mvu.Tree.VText style content
+
+/// Interactive button element with optional child nodes.
+button : ButtonProps msg -> List (Node msg) -> Node msg
+let button props children = Mvu.Tree.VButton props children
+
+/// Shorthand enabled button with a text `label` and `on_click` message.
+button_text : String -> msg -> Node msg
+let button_text label on_click_msg =
+  Mvu.Tree.VButton { ...Mvu.Tree.default_button; label = label; on_click = Some on_click_msg } []
+
+/// Editable text-box element.
+input : InputProps msg -> Node msg
+let input props = Mvu.Tree.VInput props
+
+/// Vertical stack container (`Direction.Vertical`).
+stack : Mvu.Style.LayoutProps -> List (Node msg) -> Node msg
+let stack layout children = Mvu.Tree.VStack Mvu.Style.Vertical layout children
+
+/// Horizontal row container (`Direction.Horizontal`).
+row : Mvu.Style.LayoutProps -> List (Node msg) -> Node msg
+let row layout children = Mvu.Tree.VStack Mvu.Style.Horizontal layout children
+
+/// Scrollable viewport wrapping a single content `child`.
+scroll : ScrollProps msg -> Node msg -> Node msg
+let scroll props child = Mvu.Tree.VScroll props child
+
+/// Keyed list container backed by pooled row frames on hosts with `CapPooling`.
+list : Mvu.Style.LayoutProps -> List (KeyedRow msg) -> Node msg
+let list layout rows = Mvu.Tree.VList layout rows
+
+/// Keyed row constructor for `Mvu.list`.
+keyed : String -> Node msg -> KeyedRow msg
+let keyed key node = Mvu.Tree.keyed key node
+
+/// Portable image/texture element.
+image : String -> Mvu.Style.Size -> Mvu.Style.Size -> Node msg
+let image path width height = Mvu.Tree.VImage path width height
+
+unpack_next : Next model msg -> (model, List (Cmd msg))
+let unpack_next step =
+  match step with
+  | ModelOnly m -> (m, [])
+  | WithCommands m cs -> (m, cs)
+
+active_runs_of : List CmdRun ->{} List CmdRun
+let rec active_runs_of runs =
+  match runs with
+  | [] -> []
+  | [r, ...rest] ->
+    let tail = active_runs_of rest
+    if Ref.get r.active then [r] ++ tail else tail
+
+cancel_runs : List CmdRun ->{} Unit
+let rec cancel_runs runs =
+  match runs with
+  | [] -> ()
+  | [r, ...rest] ->
+    if Ref.get r.active then
+      Ref.set r.active false
+      let stop = Ref.get r.cancel
+      stop ()
+    cancel_runs rest
+
+find_cmd_state : List (CmdState msg) -> String -> Option (CmdState msg)
+let rec find_cmd_state states name =
+  match states with
+  | [] -> None
+  | [s, ...rest] -> if s.name == name then Some s else find_cmd_state rest name
+
+ensure_cmd_state : Ref (List (CmdState msg)) -> String -> Policy ->{} CmdState msg
+let ensure_cmd_state cell name policy =
+  match find_cmd_state (Ref.get cell) name with
+  | Some existing -> existing
+  | None ->
+    let fresh = {
+      name = name
+      policy = policy
+      runs = Ref.make []
+      queued = Ref.make []
+    }
+    Ref.update cell (fun xs -> List.append xs [fresh])
+    fresh
+
+launch_cmd_run : Ref Bool -> Ref Int -> (msg ->{} Unit) -> CmdState msg -> Cmd msg ->{} Unit
+let rec launch_cmd_run closed_ref next_id_ref emit state cmd =
+  if not (Ref.get closed_ref) then
+    let run_id = Ref.get next_id_ref + 1
+    Ref.set next_id_ref run_id
+    let active_flag = Ref.make true
+    let cancel_cell : Ref (Unit ->{} Unit) = Ref.make (fun () -> Ref.set active_flag false)
+    let entry = { id = run_id; active = active_flag; cancel = cancel_cell }
+    Ref.set state.runs (List.append (active_runs_of (Ref.get state.runs)) [entry])
+    let on_done () =
+      if Ref.get active_flag then
+        Ref.set active_flag false
+        Ref.set state.runs (active_runs_of (Ref.get state.runs))
+        match Ref.get state.queued with
+        | [] -> ()
+        | [next_cmd, ...rest_q] ->
+          Ref.set state.queued rest_q
+          launch_cmd_run closed_ref next_id_ref emit state next_cmd
+    let cancel_fn =
+      cmd.run (fun m -> if Ref.get active_flag && not (Ref.get closed_ref) then emit m) on_done
+    Ref.set cancel_cell cancel_fn
+
+schedule_cmd :
+  Ref Bool -> Ref Int -> (msg ->{} Unit) -> Ref (List (CmdState msg)) -> Cmd msg ->{} Unit
+let schedule_cmd closed_ref next_id_ref emit states_cell cmd =
+  if not (Ref.get closed_ref) then
+    let st = ensure_cmd_state states_cell cmd.name cmd.policy
+    let live = active_runs_of (Ref.get st.runs)
+    Ref.set st.runs live
+    let busy_count = List.length live
+    match cmd.policy with
+    | Exhaust -> if busy_count == 0 then launch_cmd_run closed_ref next_id_ref emit st cmd
+    | Latest ->
+      cancel_runs live
+      Ref.set st.runs []
+      launch_cmd_run closed_ref next_id_ref emit st cmd
+    | Queue bound ->
+      let cap = if bound < 1 then 1 else bound
+      if busy_count == 0 then
+        launch_cmd_run closed_ref next_id_ref emit st cmd
+      else if List.length (Ref.get st.queued) < cap then
+        Ref.update st.queued (fun q -> List.append q [cmd])
+    | Concurrent bound ->
+      let cap = if bound < 1 then 1 else bound
+      if busy_count < cap then launch_cmd_run closed_ref next_id_ref emit st cmd
+
+schedule_cmds :
+  Ref Bool -> Ref Int -> (msg ->{} Unit) -> Ref (List (CmdState msg)) -> List (Cmd msg) ->{} Unit
+let rec schedule_cmds closed_ref next_id_ref emit states_cell cmds =
+  match cmds with
+  | [] -> ()
+  | [c, ...rest] ->
+    schedule_cmd closed_ref next_id_ref emit states_cell c
+    schedule_cmds closed_ref next_id_ref emit states_cell rest
+
+stop_all_cmds : List (CmdState msg) ->{} Unit
+let rec stop_all_cmds states =
+  match states with
+  | [] -> ()
+  | [st, ...rest] ->
+    Ref.set st.queued []
+    cancel_runs (Ref.get st.runs)
+    Ref.set st.runs []
+    stop_all_cmds rest
+
+count_cmd_runs : List (CmdState msg) ->{} Int
+let rec count_cmd_runs states =
+  match states with
+  | [] -> 0
+  | [st, ...rest] -> List.length (active_runs_of (Ref.get st.runs)) + count_cmd_runs rest
+
+record_log : Root h model msg -> MsgSource -> msg ->{} Unit
+let record_log root source message =
+  let n = Ref.get root.seq + 1
+  Ref.set root.seq n
+  let entry = {
+    seq = n
+    path = root.path
+    source = source
+    message = message
+  }
+  Ref.update root.log (fun xs -> List.append xs [entry])
+
+drain_queue : Root h model msg ->{} Unit
+let rec drain_queue root =
+  if Ref.get root.closed then
+    Ref.set root.queue []
+  else
+    match Ref.get root.queue with
+    | [] -> ()
+    | [(src, msg), ...rest] ->
+      Ref.set root.queue rest
+      record_log root src msg
+      let (next_model, cmds) = unpack_next (root.update_fn (Ref.get root.model) msg)
+      Ref.set root.model next_model
+      Ref.set root.dirty_view true
+      Mvu.Sub.reconcile root.subs (root.subs_fn next_model)
+      schedule_cmds root.closed root.next_run_id root.cmd_emit root.cmds cmds
+      drain_queue root
+
+flush_root : Root h model msg ->{} Unit
+let flush_root root =
+  if not (Ref.get root.closed) && not (Ref.get root.flushing) then
+    Ref.set root.flushing true
+    drain_queue root
+    if not (Ref.get root.closed) && Ref.get root.dirty_view then
+      Ref.set root.dirty_view false
+      let _ =
+        match Ref.get root.mounted with
+        | None -> ()
+        | Some prev_tree ->
+          let next_vnode = root.view_fn (Ref.get root.model)
+          let patched = Mvu.Reconcile.patch_node root.ctx root.container None prev_tree next_vnode
+          Ref.set root.mounted (Some patched)
+          root.host.commit ()
+      ()
+    Ref.set root.flushing false
+
+enqueue_from : Root h model msg -> MsgSource -> msg ->{} Unit
+let enqueue_from root src msg =
+  if not (Ref.get root.closed) then
+    Ref.update root.queue (fun q -> List.append q [(src, msg)])
+    flush_root root
+
+/// Mounts `comp` with initial `props` into `container` on `host`, performing
+/// the initial render, attaching handlers/subscriptions/init commands, and
+/// calling `host.commit ()` once.
+mount : Mvu.Host.Host h -> h -> Component props model msg -> props ->{} Root h model msg
+let mount host container comp props =
+  let (init_model, init_cmds) = unpack_next (comp.init props)
+  let closed = Ref.make false
+  let send_sink : Ref (MsgSource -> msg ->{} Unit) = Ref.make (fun _ _ -> ignore (Ref.get closed))
+  let forward src msg =
+    let f = Ref.get send_sink
+    f src msg
+  let cmd_emit msg = forward FromCommand msg
+  let ctx = Mvu.Reconcile.create_ctx host (fun m -> forward FromHandler m)
+  let subs = Mvu.Sub.create_manager (fun m -> forward FromSubscription m)
+  let initial_tree = Mvu.Reconcile.mount_node ctx (comp.view init_model)
+  host.insert_before container (Mvu.Reconcile.host_node_of initial_tree) None
+  host.commit ()
+  let root = {
+    host = host
+    container = container
+    path = comp.name
+    update_fn = comp.update
+    view_fn = comp.view
+    subs_fn = comp.subscriptions
+    cmd_emit = cmd_emit
+    model = Ref.make init_model
+    ctx = ctx
+    mounted = Ref.make (Some initial_tree)
+    subs = subs
+    cmds = Ref.make []
+    next_run_id = Ref.make 0
+    queue = Ref.make []
+    flushing = Ref.make false
+    dirty_view = Ref.make false
+    closed = closed
+    seq = Ref.make 0
+    log = Ref.make []
+  }
+  Ref.set send_sink (fun src msg -> enqueue_from root src msg)
+  Mvu.Sub.reconcile subs (comp.subscriptions init_model)
+  schedule_cmds root.closed root.next_run_id cmd_emit root.cmds init_cmds
+  flush_root root
+  root
+
+/// Mounts `comp` and binds idempotent `close` to the enclosing `Scope`.
+mount_scoped :
+  Mvu.Host.Host h -> h -> Component props model msg -> props ->{Scope s} Root h model msg
+let mount_scoped host container comp props =
+  let root = mount host container comp props
+  Scope.defer (fun _ -> close root)
+  root
+
+/// Sends one external message to `root` and flushes changed holes.
+dispatch : Root h model msg -> msg ->{} Unit
+let dispatch root msg = enqueue_from root FromExternal msg
+
+append_external : List msg -> List (MsgSource, msg)
+let rec append_external msgs =
+  match msgs with
+  | [] -> []
+  | [m, ...rest] -> [(FromExternal, m)] ++ append_external rest
+
+/// Queues a batch of external messages and coalesces them into a single view patch + `commit`.
+dispatch_batch : Root h model msg -> List msg ->{} Unit
+let dispatch_batch root msgs =
+  if not (Ref.get root.closed) then
+    match msgs with
+    | [] -> ()
+    | _ ->
+      Ref.update root.queue (fun q -> List.append q (append_external msgs))
+      flush_root root
+
+/// Reads the current committed `Model` of `root`.
+model_of : Root h model msg ->{} model
+let model_of root = Ref.get root.model
+
+/// Reads all `LogEntry` items recorded on `root` in delivery order.
+log_of : Root h model msg ->{} List (LogEntry msg)
+let log_of root = Ref.get root.log
+
+/// Number of currently live event bindings attached under `root`.
+live_bindings : Root h model msg ->{} Int
+let live_bindings root = Mvu.Reconcile.active_binding_count root.ctx
+
+/// Number of currently active keyed subscriptions under `root`.
+active_subscriptions : Root h model msg ->{} Int
+let active_subscriptions root = Mvu.Sub.active_count root.subs
+
+/// Number of currently running commands under `root`.
+active_commands : Root h model msg ->{} Int
+let active_commands root = count_cmd_runs (Ref.get root.cmds)
+
+/// Returns `true` once `root` has been closed.
+is_closed : Root h model msg ->{} Bool
+let is_closed root = Ref.get root.closed
+
+/// Closes `root` idempotently following the portable UI contract close order:
+/// 1. stop dispatch and clear queued messages;
+/// 2. unmount host nodes (detaching all event handlers and returning pooled frames);
+/// 3. stop subscriptions and cancel running commands;
+/// 4. notify `host.unmount_root container`.
+close : Root h model msg ->{} Unit
+let close root =
+  if not (Ref.get root.closed) then
+    Ref.set root.closed true
+    Ref.set root.queue []
+    Ref.set root.dirty_view false
+    Mvu.Reconcile.revoke_ctx root.ctx
+    let _ =
+      match Ref.get root.mounted with
+      | None -> ()
+      | Some tree ->
+        Ref.set root.mounted None
+        Mvu.Reconcile.unmount_node root.ctx tree
+    Mvu.Sub.stop_all root.subs
+    stop_all_cmds (Ref.get root.cmds)
+    Ref.set root.cmds []
+    root.host.unmount_root root.container

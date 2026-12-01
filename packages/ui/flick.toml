@@ -1,0 +1,9 @@
+schema-version = 1
+
+[package]
+name = "portable-ui"
+version = "0.1.0"
+flick = ">=0.2, <0.3"
+
+[project]
+kind = "lib"

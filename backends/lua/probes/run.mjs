@@ -1,14 +1,16 @@
 // Runs the Lua profile probes on the pinned hosts and compares each output
 // with its independently written expectation; checks the executable API
-// snapshots; writes the WoW probe addons, which no host here can run.
+// snapshots; writes, parses, and runs the WoW probe addons in `wow-ui-sim`
+// when installed (or required via `WOW_SIM_REQUIRED=1`).
 //
 // usage: node backends/lua/probes/run.mjs [--write-api]
 // Hosts come from PATH or LUA51, LUAJIT, LUAC and LOVE. A host of another
 // version fails the run: no probe falls back to a different VM.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WOW_UI_SIM_REV, hasWowSim, runAddonTests } from "../../../tools/wow-sim/lib.mjs";
 
 const probes = dirname(fileURLToPath(import.meta.url));
 const lua = resolve(probes, "..");
@@ -117,7 +119,8 @@ for (const [file, dump] of snapshots) {
   results.push({ probe: `api ${file}`, host: file.replace(/\.txt$/, ""), pass });
 }
 
-// the WoW probe addons: parsed by Lua 5.1, not executed
+// the WoW probe addons: parsed by Lua 5.1 (`luac -p`) and executed in headless `wow-ui-sim`
+const wowSimRequired = process.env.WOW_SIM_REQUIRED === "1";
 for (const profile of ["wow-retail", "wow-forever"]) {
   const toml = readFileSync(join(lua, `profiles/${profile}.toml`), "utf8");
   const interfaceNumber = /^interface = (\d+)$/m.exec(toml)?.[1];
@@ -132,14 +135,17 @@ local name = ...
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:SetScript("OnEvent", function(_, event, loaded)
-  if loaded == name then print(event, loaded) end
+  if loaded == name then
+    _G.__FlickProbesAddonLoaded = event .. "\\t" .. tostring(loaded)
+    print(event, loaded)
+  end
 end)
 `);
   const files = [...names.map((n) => `${n}.lua`), "FlickProbes.lua"];
   writeFileSync(join(addon, "FlickProbes.toc"), [
     `## Interface: ${interfaceNumber}`,
     "## Title: Flick Lua profile probes",
-    `## Notes: Generated for ${profile} ${build}; not run by CI`,
+    `## Notes: Generated for ${profile} ${build}; verified by luac -p and wow-ui-sim`,
     ...files,
     "",
   ].join("\n"));
@@ -150,6 +156,88 @@ end)
     console.error(`FAIL the ${profile} addon does not parse:\n${parsed.stderr}`);
   }
   results.push({ probe: "addon", host: profile, pass, executed: false });
+
+  if (hasWowSim(profile) || wowSimRequired) {
+    versions.wowUiSim = `wow-ui-sim@${WOW_UI_SIM_REV.slice(0, 12)}`;
+    const simRoot = join(out, "wow-sim", profile);
+    const simAddon = join(simRoot, "FlickProbes");
+    rmSync(simAddon, { recursive: true, force: true });
+    mkdirSync(join(simAddon, "tests"), { recursive: true });
+    cpSync(addon, simAddon, { recursive: true });
+
+    const beginChunk = [
+      "_G.__FlickProbesCaptured = {}",
+      "_G.__FlickProbesCurrent = nil",
+      "_G.__FlickProbesOrigPrint = print",
+      "function _G.__flick_probe_begin(n)",
+      "  _G.__FlickProbesCurrent = n",
+      "  _G.__FlickProbesCaptured[n] = {}",
+      "end",
+      "print = function(...)",
+      "  local count = select('#', ...)",
+      "  local parts = {}",
+      "  for i = 1, count do parts[i] = tostring(select(i, ...)) end",
+      "  local line = table.concat(parts, '\\t') .. '\\n'",
+      "  if _G.__FlickProbesCurrent then",
+      "    local buf = _G.__FlickProbesCaptured[_G.__FlickProbesCurrent]",
+      "    buf[#buf + 1] = line",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const endChunk = "_G.__FlickProbesCurrent = nil\nprint = _G.__FlickProbesOrigPrint\n";
+    writeFileSync(join(simAddon, "_probe_begin.lua"), beginChunk);
+    writeFileSync(join(simAddon, "_probe_end.lua"), endChunk);
+    for (const name of names) {
+      const body = readFileSync(join(probes, `${name}.lua`), "utf8");
+      writeFileSync(join(simAddon, `${name}.lua`), `_G.__flick_probe_begin(${JSON.stringify(name)})\n${body}`);
+    }
+    writeFileSync(join(simAddon, "FlickProbes.toc"), [
+      `## Interface: ${interfaceNumber}`,
+      "## Title: Flick Lua profile probes",
+      "_probe_begin.lua",
+      ...names.map((n) => `${n}.lua`),
+      "_probe_end.lua",
+      "FlickProbes.lua",
+      "",
+    ].join("\n"));
+
+    const wantNumbers = expected("numbers", ["lua51"]).text;
+    const wantReturns = expected("returns", ["lua51"]).text;
+    const wantCoroutines = expected("coroutines", ["lua51"]).text;
+    writeFileSync(join(simAddon, "tests/probes_test.lua"), [
+      "test('FlickProbes addon loads cleanly and matches WoW sandbox & numeric expectations', function()",
+      `  local _, _, _, iface = GetBuildInfo()`,
+      `  assertEquals(${Number(interfaceNumber)}, iface)`,
+      `  assertEquals("ADDON_LOADED\\tFlickProbes", _G.__FlickProbesAddonLoaded)`,
+      `  assertEquals("nil", type(jit))`,
+      `  assertEquals("table", type(bit))`,
+      `  assertEquals("nil", type(bit.tobit))`,
+      `  local ext = table.concat(_G.__FlickProbesCaptured["extensions"] or {}, "")`,
+      `  assertContains(ext, "bit\\ttable\\n")`,
+      `  assertContains(ext, "jit\\tnil\\n")`,
+      `  assertContains(ext, "ffi\\tfalse\\n")`,
+      `  assertEquals(${JSON.stringify(wantNumbers)}, table.concat(_G.__FlickProbesCaptured["numbers"] or {}, ""))`,
+      `  assertEquals(${JSON.stringify(wantReturns)}, table.concat(_G.__FlickProbesCaptured["returns"] or {}, ""))`,
+      `  assertEquals(${JSON.stringify(wantCoroutines)}, table.concat(_G.__FlickProbesCaptured["coroutines"] or {}, ""))`,
+      `  assertContains(table.concat(_G.__FlickProbesCaptured["limits"] or {}, ""), "locals\\t201\\tmain function has more than 200 local variables")`,
+      `  assertContains(table.concat(_G.__FlickProbesCaptured["limits"] or {}, ""), "upvalues\\t61\\t")`,
+      "end)",
+      "",
+    ].join("\n"));
+
+    const simRes = runAddonTests(profile, simRoot, "FlickProbes");
+    const noLoadLuaErrors = !simRes.combined.includes("Lua Error:");
+    const simPass =
+      simRes.status === 0 &&
+      noLoadLuaErrors &&
+      Boolean(simRes.summary && simRes.summary.failed === 0 && simRes.summary.passed === 1);
+    if (!simPass) {
+      failed++;
+      console.error(`FAIL FlickProbes on wow-ui-sim (${profile}):\n${simRes.combined}`);
+    }
+    results.push({ probe: "wow-ui-sim", host: profile, pass: simPass, executed: true });
+  }
 }
 
 const report = { date: new Date().toISOString().slice(0, 10), versions, results };

@@ -1,0 +1,222 @@
+/// Portable UI element tree, typed property records, keyed rows, and structural
+/// equality predicates for minimal-hole updates.
+module Mvu.Tree exposing (
+  ButtonProps,
+  InputProps,
+  KeyedRow,
+  Node(..),
+  ScrollProps,
+  align_eq,
+  color_eq,
+  default_button,
+  default_input,
+  default_scroll,
+  direction_eq,
+  font_eq,
+  keyed,
+  prop_value_eq,
+  size_eq,
+  space_eq,
+)
+
+import Mvu.Host
+import Mvu.Style
+
+/// Typed properties for portable `button` elements.
+type alias ButtonProps msg = {
+  label : String
+  on_click : Option msg
+  disabled : Bool
+  width : Mvu.Style.Size
+  height : Mvu.Style.Size
+}
+
+/// Typed properties for portable `input` (text box) elements.
+type alias InputProps msg = {
+  value : String
+  placeholder : String
+  disabled : Bool
+  on_input : Option (String -> msg)
+  on_submit : Option (String -> msg)
+  width : Mvu.Style.Size
+  height : Mvu.Style.Size
+}
+
+/// Typed properties for portable `scroll` containers.
+type alias ScrollProps msg = {
+  width : Mvu.Style.Size
+  height : Mvu.Style.Size
+  offset_y : Float
+  on_scroll : Option (Float -> msg)
+}
+
+/// Keyed row entry inside a `list` container.
+type alias KeyedRow msg = {
+  key : String
+  node : Node msg
+}
+
+/// Portable UI view tree parameterized by component message `msg`.
+/// Handlers in `Node` are pure functions from event snapshots to `msg`.
+type Node msg =
+  | VText Mvu.Style.TextStyle String
+  | VButton (ButtonProps msg) (List (Node msg))
+  | VInput (InputProps msg)
+  | VStack Mvu.Style.Direction Mvu.Style.LayoutProps (List (Node msg))
+  | VScroll (ScrollProps msg) (Node msg)
+  | VList Mvu.Style.LayoutProps (List (KeyedRow msg))
+  | VImage String Mvu.Style.Size Mvu.Style.Size
+  | VWeb String (List (String, String)) (List (Node msg))
+
+/// Default enabled button configuration with automatic sizing.
+default_button : ButtonProps msg
+let default_button = {
+  label = ""
+  on_click = None
+  disabled = false
+  width = Mvu.Style.SizeMd
+  height = Mvu.Style.SizePx 26.0
+}
+
+/// Default enabled input configuration with automatic width and 24px height.
+default_input : InputProps msg
+let default_input = {
+  value = ""
+  placeholder = ""
+  disabled = false
+  on_input = None
+  on_submit = None
+  width = Mvu.Style.SizeMd
+  height = Mvu.Style.SizePx 24.0
+}
+
+/// Default scroll container configuration.
+default_scroll : ScrollProps msg
+let default_scroll = {
+  width = Mvu.Style.SizeLg
+  height = Mvu.Style.SizeMd
+  offset_y = 0.0
+  on_scroll = None
+}
+
+/// Pairs an explicit stable `key` with a row `node` for `Mvu.list`.
+keyed : String -> Node msg -> KeyedRow msg
+let keyed key node = {
+  key = key
+  node = node
+}
+
+direction_eq : Mvu.Style.Direction -> Mvu.Style.Direction -> Bool
+let direction_eq a b =
+  match (a, b) with
+  | (Mvu.Style.Vertical, Mvu.Style.Vertical) -> true
+  | (Mvu.Style.Horizontal, Mvu.Style.Horizontal) -> true
+  | _ -> false
+
+space_tag : Mvu.Style.Space -> Int
+let space_tag token =
+  match token with
+  | Mvu.Style.SpaceNone -> 0
+  | Mvu.Style.SpaceXs -> 1
+  | Mvu.Style.SpaceSm -> 2
+  | Mvu.Style.SpaceMd -> 3
+  | Mvu.Style.SpaceLg -> 4
+  | Mvu.Style.SpaceXl -> 5
+  | Mvu.Style.SpacePx _ -> 6
+
+space_eq : Mvu.Style.Space -> Mvu.Style.Space -> Bool
+let space_eq a b =
+  match (a, b) with
+  | (Mvu.Style.SpacePx x, Mvu.Style.SpacePx y) -> x == y
+  | _ -> space_tag a == space_tag b
+
+size_tag : Mvu.Style.Size -> Int
+let size_tag token =
+  match token with
+  | Mvu.Style.SizeAuto -> 0
+  | Mvu.Style.SizeSm -> 1
+  | Mvu.Style.SizeMd -> 2
+  | Mvu.Style.SizeLg -> 3
+  | Mvu.Style.SizeFull -> 4
+  | Mvu.Style.SizePx _ -> 5
+
+size_eq : Mvu.Style.Size -> Mvu.Style.Size -> Bool
+let size_eq a b =
+  match (a, b) with
+  | (Mvu.Style.SizePx x, Mvu.Style.SizePx y) -> x == y
+  | _ -> size_tag a == size_tag b
+
+align_tag : Mvu.Style.Align -> Int
+let align_tag token =
+  match token with
+  | Mvu.Style.AlignStart -> 0
+  | Mvu.Style.AlignCenter -> 1
+  | Mvu.Style.AlignEnd -> 2
+  | Mvu.Style.AlignStretch -> 3
+
+align_eq : Mvu.Style.Align -> Mvu.Style.Align -> Bool
+let align_eq a b = align_tag a == align_tag b
+
+font_tag : Mvu.Style.FontToken -> Int
+let font_tag token =
+  match token with
+  | Mvu.Style.FontNormal -> 0
+  | Mvu.Style.FontHighlight -> 1
+  | Mvu.Style.FontSmall -> 2
+  | Mvu.Style.FontLarge -> 3
+  | Mvu.Style.FontHeader -> 4
+  | Mvu.Style.FontCustom _ -> 5
+
+font_eq : Mvu.Style.FontToken -> Mvu.Style.FontToken -> Bool
+let font_eq a b =
+  match (a, b) with
+  | (Mvu.Style.FontCustom x, Mvu.Style.FontCustom y) -> x == y
+  | _ -> font_tag a == font_tag b
+
+color_tag : Mvu.Style.ColorToken -> Int
+let color_tag token =
+  match token with
+  | Mvu.Style.ColorDefault -> 0
+  | Mvu.Style.ColorPrimary -> 1
+  | Mvu.Style.ColorMuted -> 2
+  | Mvu.Style.ColorSuccess -> 3
+  | Mvu.Style.ColorWarning -> 4
+  | Mvu.Style.ColorDanger -> 5
+  | Mvu.Style.ColorRgba _ _ _ _ -> 6
+
+rgba_tuple_eq : (Float, Float, Float, Float) -> (Float, Float, Float, Float) -> Bool
+let rgba_tuple_eq (r1, g1, b1, a1) (r2, g2, b2, a2) = r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2
+
+color_eq : Mvu.Style.ColorToken -> Mvu.Style.ColorToken -> Bool
+let color_eq a b =
+  if color_tag a != color_tag b then
+    false
+  else
+    rgba_tuple_eq (Mvu.Style.color_rgba a) (Mvu.Style.color_rgba b)
+
+scalar_prop_eq : Mvu.Host.PropValue -> Mvu.Host.PropValue -> Option Bool
+let scalar_prop_eq a b =
+  match (a, b) with
+  | (Mvu.Host.PropString x, Mvu.Host.PropString y) -> Some (x == y)
+  | (Mvu.Host.PropFloat x, Mvu.Host.PropFloat y) -> Some (x == y)
+  | (Mvu.Host.PropInt x, Mvu.Host.PropInt y) -> Some (x == y)
+  | (Mvu.Host.PropBool x, Mvu.Host.PropBool y) -> Some (x == y)
+  | _ -> None
+
+style_prop_eq : Mvu.Host.PropValue -> Mvu.Host.PropValue -> Bool
+let style_prop_eq a b =
+  match (a, b) with
+  | (Mvu.Host.PropDirection x, Mvu.Host.PropDirection y) -> direction_eq x y
+  | (Mvu.Host.PropSpace x, Mvu.Host.PropSpace y) -> space_eq x y
+  | (Mvu.Host.PropSize x, Mvu.Host.PropSize y) -> size_eq x y
+  | (Mvu.Host.PropAlign x, Mvu.Host.PropAlign y) -> align_eq x y
+  | (Mvu.Host.PropFont x, Mvu.Host.PropFont y) -> font_eq x y
+  | (Mvu.Host.PropColor x, Mvu.Host.PropColor y) -> color_eq x y
+  | _ -> false
+
+/// Exact structural equality for `PropValue` so unchanged holes skip host `set_prop`.
+prop_value_eq : Mvu.Host.PropValue -> Mvu.Host.PropValue -> Bool
+let prop_value_eq a b =
+  match scalar_prop_eq a b with
+  | Some matched -> matched
+  | None -> style_prop_eq a b

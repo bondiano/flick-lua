@@ -86,6 +86,9 @@
                 cargo-machete
                 cargo-nextest
                 jq
+                pkg-config
+                icu
+                openssl
                 # Both Lua packages install `lua`; lua5_1 comes first so `lua` is PUC-Rio Lua 5.1.5.
                 lua5_1
                 luajit
@@ -100,6 +103,7 @@
               export LUA51="${pkgs.lua5_1}/bin/lua"
               export LUAC="${pkgs.lua5_1}/bin/luac"
               export LUAJIT="${pkgs.luajit}/bin/luajit"
+              export PKG_CONFIG_PATH="${pkgs.icu.dev}/lib/pkgconfig:${pkgs.openssl.dev}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
               ${lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''export LOVE="${pkgs.love}/bin/love"''}
               echo "flick-lua dev shell: $(${rustToolchain}/bin/rustc --version), node $(node --version)"
             '';

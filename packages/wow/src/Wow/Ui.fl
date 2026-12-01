@@ -1,17 +1,40 @@
-/// Small combat-safe status panel UI helper built over `Wow.Frame` and
-/// `Wow.Security`.
+/// World of Warcraft UI façade: preserves the combat-safe `StatusPanel` helper
+/// and exposes the portable MVU frame host (`Wow.UiHost`) plus scoped WoW event
+/// and timer subscriptions (`Wow.Events`, `Wow.Timer`, `Wow.Batch`).
 @when "lua && (wow-retail || wow-forever)"
 module Wow.Ui exposing (
+  MountConfig,
+  MountedApp,
   StatusPanel,
+  after,
+  close_app,
   create_status_panel,
+  default_mount_config,
+  every,
+  host_env_of,
   is_visible,
+  mount_app,
+  mount_app_scoped,
+  on_coalesced_event,
+  on_event,
+  on_unit_event,
   read_status_text,
+  root_of,
   set_status_text,
   set_visible_safe,
 )
 
+import Mvu
+import Mvu.Sub
+import Option
+import Ref
+import Scope
+import Wow.Batch
+import Wow.Events
 import Wow.Frame
 import Wow.Security
+import Wow.Timer
+import Wow.UiHost
 
 /// Status window handle backed by a WoW `Frame` and two `FontString`s.
 type alias StatusPanel = {
@@ -19,6 +42,19 @@ type alias StatusPanel = {
   title : Wow.Frame.FontString
   body : Wow.Frame.FontString
 }
+
+/// Configuration for mounting a portable `Mvu.Component` into a WoW root frame.
+type alias MountConfig = Wow.UiHost.HostConfig
+
+/// Bundled WoW host environment and mounted MVU `Mvu.Root`.
+type alias MountedApp model msg = {
+  env : Wow.UiHost.WowHostEnv
+  root : Mvu.Root Wow.UiHost.WowNode model msg
+}
+
+/// Default mount configuration (`280x220`, pool capacity `64`) for `root_name`.
+default_mount_config : String -> MountConfig
+let default_mount_config root_name = Wow.UiHost.default_host_config root_name
 
 /// Creates a status panel anchored to `UIParent` with a title and body line.
 create_status_panel : String -> String -> Float -> Float ->{} StatusPanel
@@ -31,8 +67,7 @@ let create_status_panel frame_name heading width height =
   Wow.Frame.set_text title heading
   let body = Wow.Frame.create_font_string frame None (Some "OVERLAY") (Some "GameFontHighlight")
   Wow.Frame.set_text body ""
-  let panel = { frame = frame; title = title; body = body }
-  panel
+  { frame = frame; title = title; body = body }
 
 /// Updates the panel's body text.
 set_status_text : StatusPanel -> String ->{} Unit
@@ -40,10 +75,7 @@ let set_status_text panel text = Wow.Frame.set_text panel.body text
 
 /// Reads the panel's current body text.
 read_status_text : StatusPanel ->{} String
-let read_status_text panel =
-  match Wow.Frame.get_text panel.body with
-  | Some text -> text
-  | None -> ""
+let read_status_text panel = Option.with_default "" (Wow.Frame.get_text panel.body)
 
 /// Returns whether the panel frame is currently shown.
 is_visible : StatusPanel ->{} Bool
@@ -53,3 +85,98 @@ let is_visible panel = Wow.Frame.is_shown panel.frame
 set_visible_safe : StatusPanel -> Bool ->{; Wow.Security.CombatLockdownError} Unit
 let set_visible_safe panel visible =
   if visible then Wow.Frame.show_safe panel.frame else Wow.Frame.hide_safe panel.frame
+
+/// Mounts a portable `Mvu.Component` into a named WoW root frame with pooled widgets.
+mount_app : MountConfig -> Mvu.Component props model msg -> props ->{} MountedApp model msg
+let mount_app cfg comp props =
+  let env = Wow.UiHost.create_host_env cfg
+  let root = Mvu.mount (Wow.UiHost.host_of env) (Wow.UiHost.root_container_node env) comp props
+  { env = env; root = root }
+
+/// Mounts a portable `Mvu.Component` bound to the enclosing `Scope`.
+mount_app_scoped :
+  MountConfig -> Mvu.Component props model msg -> props ->{Scope s} MountedApp model msg
+let mount_app_scoped cfg comp props =
+  let app = mount_app cfg comp props
+  Scope.defer (fun _ -> close_app app)
+  app
+
+/// Closes `app`'s `Mvu.Root` (returning all frames to their pools and clearing all
+/// script handlers) and disposes its `FrameScheduler`.
+close_app : MountedApp model msg ->{} Unit
+let close_app app =
+  Mvu.close app.root
+  Wow.UiHost.dispose_host_env app.env
+
+/// Underlying `Wow.UiHost.WowHostEnv` of `app`.
+host_env_of : MountedApp model msg -> Wow.UiHost.WowHostEnv
+let host_env_of app = app.env
+
+/// Underlying `Mvu.Root` of `app`.
+root_of : MountedApp model msg -> Mvu.Root Wow.UiHost.WowNode model msg
+let root_of app = app.root
+
+/// Keyed subscription over `Wow.Events.EventBus` delivering every ordinary event
+/// in registration order and unsubscribing when the key leaves or the root closes.
+on_event :
+  Wow.Events.EventBus ->
+  String ->
+  (String -> Option String -> Option String -> msg) ->
+  Mvu.Sub.Sub msg
+let on_event bus event to_msg =
+  Mvu.Sub.custom ("wow:event:" ++ event) (fun emit ->
+    let sub = Wow.Events.subscribe bus event (fun ev a1 a2 -> emit (to_msg ev a1 a2))
+    fun () -> Wow.Events.unsubscribe sub
+  )
+
+/// Keyed latest-per-frame coalesced subscription over `Wow.Events.EventBus` and
+/// `Wow.Batch.FrameScheduler`.
+on_coalesced_event :
+  Wow.Events.EventBus ->
+  Wow.Batch.FrameScheduler ->
+  String ->
+  (String -> Option String -> Option String -> msg) ->
+  Mvu.Sub.Sub msg
+let on_coalesced_event bus sched event to_msg =
+  Mvu.Sub.custom ("wow:coalesced:" ++ event) (fun emit ->
+    let ch = Wow.Batch.create_latest sched (fun (ev, a1, a2) -> emit (to_msg ev a1 a2))
+    let sub = Wow.Events.subscribe bus event (fun ev a1 a2 -> Wow.Batch.push_latest ch (ev, a1, a2))
+    fun () ->
+      Wow.Events.unsubscribe sub
+      Wow.Batch.dispose_latest ch
+  )
+
+/// Keyed unit-filtered subscription over `Wow.Events.UnitEventBus`.
+on_unit_event :
+  Wow.Events.UnitEventBus ->
+  String ->
+  String ->
+  (String -> String -> Option String -> msg) ->
+  Mvu.Sub.Sub msg
+let on_unit_event bus event unit to_msg =
+  Mvu.Sub.custom ("wow:unit:" ++ event ++ ":" ++ unit) (fun emit ->
+    let sub = Wow.Events.subscribe_unit bus event unit (fun ev u a2 -> emit (to_msg ev u a2))
+    fun () -> Wow.Events.unsubscribe_unit sub
+  )
+
+/// Keyed bounded repeating ticker subscription over `Wow.Timer.new_bounded_ticker`.
+every : String -> Float -> Option Int -> (Int -> msg) -> Mvu.Sub.Sub msg
+let every key seconds max_runs to_msg =
+  Mvu.Sub.custom ("wow:every:" ++ key) (fun emit ->
+    let tick = Ref.make 0
+    let bt =
+      Wow.Timer.new_bounded_ticker seconds 0.05 max_runs (fun () ->
+        let n = Ref.get tick + 1
+        Ref.set tick n
+        emit (to_msg n)
+      )
+    fun () -> Wow.Timer.cancel_bounded bt
+  )
+
+/// Keyed one-shot delayed message subscription over `Wow.Timer.new_timer`.
+after : String -> Float -> msg -> Mvu.Sub.Sub msg
+let after key seconds message =
+  Mvu.Sub.custom ("wow:after:" ++ key) (fun emit ->
+    let handle = Wow.Timer.new_timer seconds (fun () -> emit message)
+    fun () -> Wow.Timer.cancel handle
+  )

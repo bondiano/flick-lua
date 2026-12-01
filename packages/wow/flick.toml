@@ -6,5 +6,8 @@ version = "0.1.0"
 flick = ">=0.2, <0.3"
 when = "lua && (wow-retail || wow-forever)"
 
+[dependencies]
+portable-ui = { path = "../ui" }
+
 [project]
 kind = "lib"

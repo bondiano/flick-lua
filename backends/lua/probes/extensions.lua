@@ -2,7 +2,8 @@
 
 print("bit", type(bit))
 if bit then
-  print(bit.tobit(2^31), bit.band(-1, 255), bit.lshift(1, 31), bit.rshift(-1, 28))
+  -- WoW provides `bit` (band/bor/bxor/bnot/lshift/rshift/arshift/mod) without LuaJIT's `bit.tobit`
+  print(bit.tobit and bit.tobit(2^31) or "nil", bit.band(-1, 255), bit.lshift(1, 31), bit.rshift(-1, 28))
 end
 
 print("jit", type(jit))

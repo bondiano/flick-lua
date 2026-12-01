@@ -1,0 +1,474 @@
+/// Portable MVU UI showcase for World of Warcraft frames:
+/// - `Counter` component with styled text, buttons, shared `Mvu.Store`, and
+///   scoped `Wow.Events` / `Wow.Timer` subscriptions;
+/// - `KeyedRoster` component with `EditBox` input, `ScrollFrame`, and pooled
+///   keyed `list` rows demonstrating frame reuse on reorder and pool return on
+///   row removal and root close.
+@when "lua && (wow-retail || wow-forever)"
+module StatusAddon.UiShowcase exposing (
+  CounterSession,
+  RosterSession,
+  bump_shared_badge,
+  click_counter_inc,
+  click_counter_reset,
+  close_counter,
+  close_roster,
+  counter_summary,
+  insert_roster_row,
+  mount_counter,
+  mount_roster,
+  remove_roster_row,
+  reorder_roster_burst,
+  roster_row_frames,
+  roster_summary,
+  scroll_roster,
+  submit_roster_input,
+  type_roster_filter,
+)
+
+import List
+import Mvu
+import Mvu.Store
+import Mvu.Style
+import Mvu.Sub
+import Option
+import String
+import Wow.Events
+import Wow.Frame
+import Wow.Ui
+import Wow.UiHost
+
+type CounterMsg = Increment | Reset | BadgeChanged String | ExternalPing String
+
+type alias CounterModel = {
+  count : Int
+  badge : String
+  pings : Int
+}
+
+/// Active counter UI session with its shared store and WoW event bus.
+type alias CounterSession = {
+  app : Wow.Ui.MountedApp CounterModel CounterMsg
+  badge_store : Mvu.Store.Store String String
+  bus : Wow.Events.EventBus
+}
+
+type alias RosterItem = {
+  id : String
+  label : String
+  score : Int
+}
+
+type RosterMsg =
+  | SetFilter String
+  | SubmitNew String
+  | BoostRow String
+  | ReplaceRows (List RosterItem)
+  | Scrolled Float
+
+type alias RosterModel = {
+  filter : String
+  scroll_y : Float
+  rows : List RosterItem
+}
+
+/// Active keyed-list UI session mounted on WoW frames.
+type alias RosterSession = {
+  app : Wow.Ui.MountedApp RosterModel RosterMsg
+}
+
+counter_layout : Mvu.Style.LayoutProps
+let counter_layout = {
+  gap = Mvu.Style.SpaceSm
+  padding = Mvu.Style.SpaceMd
+  width = Mvu.Style.SizePx 240.0
+  height = Mvu.Style.SizePx 140.0
+  align = Mvu.Style.AlignStart
+}
+
+row_bar_layout : Mvu.Style.LayoutProps
+let row_bar_layout = {
+  gap = Mvu.Style.SpaceXs
+  padding = Mvu.Style.SpaceNone
+  width = Mvu.Style.SizePx 216.0
+  height = Mvu.Style.SizePx 28.0
+  align = Mvu.Style.AlignCenter
+}
+
+header_style : Mvu.Style.TextStyle
+let header_style = {
+  font = Mvu.Style.FontHeader
+  color = Mvu.Style.ColorDefault
+}
+
+count_style : Mvu.Style.TextStyle
+let count_style = {
+  font = Mvu.Style.FontHighlight
+  color = Mvu.Style.ColorSuccess
+}
+
+counter_update : CounterModel -> CounterMsg ->{} Mvu.Next CounterModel CounterMsg
+let counter_update model msg =
+  match msg with
+  | Increment -> Mvu.just { ...model; count = model.count + 1 }
+  | Reset -> Mvu.just { ...model; count = 0 }
+  | BadgeChanged next_badge -> Mvu.just { ...model; badge = next_badge }
+  | ExternalPing _ -> Mvu.just { ...model; count = model.count + 10; pings = model.pings + 1 }
+
+counter_view : CounterModel ->{} Mvu.Node CounterMsg
+let counter_view model =
+  Mvu.stack counter_layout [
+    Mvu.styled_text header_style ("Addon Counter [" ++ model.badge ++ "]"),
+    Mvu.styled_text count_style ("count=" ++ show model.count),
+    Mvu.row row_bar_layout [
+      Mvu.button_text "+1" Increment,
+      Mvu.button_text "Reset" Reset,
+    ],
+  ]
+
+make_counter_component :
+  Mvu.Store.Store String String -> Wow.Events.EventBus -> Mvu.Component Int CounterModel CounterMsg
+let make_counter_component badge_store bus = {
+  name = "FlickCounter"
+  init = fun start ->
+    Mvu.just {
+      count = start
+      badge = Mvu.Store.read badge_store
+      pings = 0
+    }
+  update = counter_update
+  view = counter_view
+  subscriptions = fun _ -> [
+    Mvu.Sub.from_store "store:badge" badge_store (fun b -> BadgeChanged b),
+    Wow.Ui.on_event bus "CHAT_MSG_ADDON" (fun ev a1 _ -> ExternalPing (Option.with_default ev a1)),
+  ]
+}
+
+/// Mounts the counter MVU component into global WoW frame `FlickCounterRoot`.
+mount_counter : Wow.Events.EventBus -> Int ->{} CounterSession
+let mount_counter bus initial_count =
+  let badge_store = Mvu.Store.create "Ready" (fun _ next -> next)
+  let comp = make_counter_component badge_store bus
+  let cfg = {
+    root_name = "FlickCounterRoot"
+    width = 240.0
+    height = 140.0
+    pool_capacity = 32
+  }
+  let app = Wow.Ui.mount_app cfg comp initial_count
+  { app = app; badge_store = badge_store; bus = bus }
+
+/// Clicks the `+1` button on the mounted counter WoW `Button` widget.
+click_counter_inc : CounterSession ->{} Bool
+let click_counter_inc sess = Wow.UiHost.click_button_at (Wow.Ui.host_env_of sess.app) 0
+
+/// Clicks the `Reset` button on the mounted counter WoW `Button` widget.
+click_counter_reset : CounterSession ->{} Bool
+let click_counter_reset sess = Wow.UiHost.click_button_at (Wow.Ui.host_env_of sess.app) 1
+
+/// Updates the shared store read by the counter's subscription.
+bump_shared_badge : CounterSession -> String ->{} Unit
+let bump_shared_badge sess label = Mvu.Store.send sess.badge_store label
+
+/// Closes the counter UI root and its shared store.
+close_counter : CounterSession ->{} Unit
+let close_counter sess =
+  Wow.Ui.close_app sess.app
+  Mvu.Store.close sess.badge_store
+
+join_texts : List String -> String
+let rec join_texts xs =
+  match xs with
+  | [] -> ""
+  | [x] -> x
+  | [x, ...rest] -> x ++ ";" ++ join_texts rest
+
+/// Returns a deterministic diagnostic summary of the counter's model, visible
+/// frame texts, live bindings, subscriptions, log length, perf writes, and scripts.
+counter_summary : CounterSession ->{} String
+let counter_summary sess =
+  let env = Wow.Ui.host_env_of sess.app
+  let root = Wow.Ui.root_of sess.app
+  let m = Mvu.model_of root
+  let perf = Wow.UiHost.perf_snapshot env
+  let btn_pool = Wow.UiHost.button_pool_stats env
+  let txt_pool = Wow.UiHost.text_pool_stats env
+  let shown = Wow.Frame.is_shown (Wow.UiHost.root_frame_of env)
+  "count="
+    ++ show m.count
+    ++ "|badge="
+    ++ m.badge
+    ++ "|pings="
+    ++ show m.pings
+    ++ "|shown="
+    ++ show shown
+    ++ "|bindings="
+    ++ show (Mvu.live_bindings root)
+    ++ "|subs="
+    ++ show (Mvu.active_subscriptions root)
+    ++ "|log="
+    ++ show (List.length (Mvu.log_of root))
+    ++ "|writes="
+    ++ show perf.widget_writes
+    ++ "|skipped="
+    ++ show perf.skipped_writes
+    ++ "|btn_pool="
+    ++ show btn_pool.in_use
+    ++ "/"
+    ++ show btn_pool.idle
+    ++ "/"
+    ++ show btn_pool.created
+    ++ "|txt_pool="
+    ++ show txt_pool.in_use
+    ++ "/"
+    ++ show txt_pool.idle
+    ++ "/"
+    ++ show txt_pool.created
+    ++ "|scripts="
+    ++ show (Wow.UiHost.count_attached_scripts env)
+    ++ "|texts="
+    ++ join_texts (Wow.UiHost.collect_visible_texts env)
+
+roster_outer_layout : Mvu.Style.LayoutProps
+let roster_outer_layout = {
+  gap = Mvu.Style.SpaceSm
+  padding = Mvu.Style.SpaceSm
+  width = Mvu.Style.SizePx 280.0
+  height = Mvu.Style.SizePx 220.0
+  align = Mvu.Style.AlignStretch
+}
+
+roster_list_layout : Mvu.Style.LayoutProps
+let roster_list_layout = {
+  gap = Mvu.Style.SpaceXs
+  padding = Mvu.Style.SpaceXs
+  width = Mvu.Style.SizePx 260.0
+  height = Mvu.Style.SizePx 140.0
+  align = Mvu.Style.AlignStretch
+}
+
+roster_row_layout : Mvu.Style.LayoutProps
+let roster_row_layout = {
+  gap = Mvu.Style.SpaceSm
+  padding = Mvu.Style.SpaceNone
+  width = Mvu.Style.SizePx 248.0
+  height = Mvu.Style.SizePx 24.0
+  align = Mvu.Style.AlignCenter
+}
+
+boost_item : String -> List RosterItem -> List RosterItem
+let rec boost_item target_id rows =
+  match rows with
+  | [] -> []
+  | [item, ...rest] ->
+    let updated = if item.id == target_id then ({ ...item; score = item.score + 1 }) else item
+    [updated] ++ boost_item target_id rest
+
+roster_update : RosterModel -> RosterMsg ->{} Mvu.Next RosterModel RosterMsg
+let roster_update model msg =
+  match msg with
+  | SetFilter f -> Mvu.just { ...model; filter = f }
+  | SubmitNew raw ->
+    let trimmed = String.trim raw
+    if trimmed == "" then
+      Mvu.just model
+    else
+      let added = { id = trimmed; label = trimmed; score = 1 }
+      Mvu.just { ...model; filter = ""; rows = List.append model.rows [added] }
+  | BoostRow row_id -> Mvu.just { ...model; rows = boost_item row_id model.rows }
+  | ReplaceRows next_rows -> Mvu.just { ...model; rows = next_rows }
+  | Scrolled y -> Mvu.just { ...model; scroll_y = y }
+
+render_roster_row : RosterItem -> Mvu.KeyedRow RosterMsg
+let render_roster_row item =
+  Mvu.keyed
+    item.id
+    (Mvu.row roster_row_layout [
+      Mvu.text (item.label ++ ":" ++ show item.score),
+      Mvu.button
+        {
+          ...Mvu.default_button
+          label = "+"
+          on_click = Some (BoostRow item.id)
+          width = Mvu.Style.SizePx 36.0
+          height = Mvu.Style.SizePx 22.0
+        }
+        [],
+    ])
+
+visible_roster_rows : String -> List RosterItem -> List RosterItem
+let rec visible_roster_rows needle rows =
+  if needle == "" then
+    rows
+  else
+    match rows with
+    | [] -> []
+    | [item, ...rest] ->
+      let tail = visible_roster_rows needle rest
+      if String.contains needle item.label then [item] ++ tail else tail
+
+roster_view : RosterModel ->{} Mvu.Node RosterMsg
+let roster_view model =
+  let shown_rows = visible_roster_rows model.filter model.rows
+  Mvu.stack roster_outer_layout [
+    Mvu.input {
+      ...Mvu.default_input
+      value = model.filter
+      placeholder = "Filter or add row"
+      on_input = Some (fun s -> SetFilter s)
+      on_submit = Some (fun s -> SubmitNew s)
+      width = Mvu.Style.SizePx 260.0
+      height = Mvu.Style.SizePx 24.0
+    },
+    Mvu.scroll
+      {
+        ...Mvu.default_scroll
+        width = Mvu.Style.SizePx 264.0
+        height = Mvu.Style.SizePx 150.0
+        offset_y = model.scroll_y
+        on_scroll = Some (fun y -> Scrolled y)
+      }
+      (Mvu.list roster_list_layout (List.map render_roster_row shown_rows)),
+  ]
+
+roster_component : Mvu.Component (List RosterItem) RosterModel RosterMsg
+let roster_component = {
+  name = "FlickRoster"
+  init = fun initial_rows ->
+    Mvu.just {
+      filter = ""
+      scroll_y = 0.0
+      rows = initial_rows
+    }
+  update = roster_update
+  view = roster_view
+  subscriptions = fun _ -> Mvu.Sub.none
+}
+
+/// Mounts the keyed-list + input + scroll showcase into global frame `FlickRosterRoot`.
+mount_roster : Unit ->{} RosterSession
+let mount_roster () =
+  let initial = [
+    { id = "alpha"; label = "Alpha"; score = 10 },
+    { id = "beta"; label = "Beta"; score = 20 },
+    { id = "gamma"; label = "Gamma"; score = 30 },
+  ]
+  let cfg = {
+    root_name = "FlickRosterRoot"
+    width = 280.0
+    height = 220.0
+    pool_capacity = 32
+  }
+  { app = Wow.Ui.mount_app cfg roster_component initial }
+
+/// Performs two back-to-back row updates in one frame (reordering keys and
+/// mutating one row's label) to exercise pooled row reuse and frame-coalesced
+/// `commit` flushing.
+reorder_roster_burst : RosterSession ->{} Unit
+let reorder_roster_burst sess =
+  let root = Wow.Ui.root_of sess.app
+  let step1 = [
+    { id = "gamma"; label = "Gamma"; score = 30 },
+    { id = "alpha"; label = "Alpha"; score = 10 },
+    { id = "beta"; label = "Beta"; score = 20 },
+  ]
+  let step2 = [
+    { id = "gamma"; label = "Gamma"; score = 30 },
+    { id = "alpha"; label = "AlphaPrime"; score = 11 },
+    { id = "beta"; label = "Beta"; score = 20 },
+  ]
+  Mvu.dispatch root (ReplaceRows step1)
+  Mvu.dispatch root (ReplaceRows step2)
+
+without_roster_id : String -> List RosterItem -> List RosterItem
+let rec without_roster_id target rows =
+  match rows with
+  | [] -> []
+  | [r, ...rest] ->
+    if r.id == target then without_roster_id target rest else [r] ++ without_roster_id target rest
+
+/// Removes the keyed row `row_id` and flushes frame commits so its wrapper
+/// `Frame` returns to the row pool immediately.
+remove_roster_row : RosterSession -> String ->{} Unit
+let remove_roster_row sess row_id =
+  let root = Wow.Ui.root_of sess.app
+  let cur = Mvu.model_of root
+  Mvu.dispatch root (ReplaceRows (without_roster_id row_id cur.rows))
+  Wow.UiHost.flush_commits_now (Wow.Ui.host_env_of sess.app)
+
+/// Appends a new keyed row `(row_id, label, score)` and flushes frame commits.
+insert_roster_row : RosterSession -> String -> String -> Int ->{} Unit
+let insert_roster_row sess row_id label score =
+  let root = Wow.Ui.root_of sess.app
+  let cur = Mvu.model_of root
+  let item = { id = row_id; label = label; score = score }
+  Mvu.dispatch root (ReplaceRows (List.append cur.rows [item]))
+  Wow.UiHost.flush_commits_now (Wow.Ui.host_env_of sess.app)
+
+/// Simulates typing `text` into the roster's `EditBox`.
+type_roster_filter : RosterSession -> String ->{} Bool
+let type_roster_filter sess text =
+  let ok = Wow.UiHost.type_input_at (Wow.Ui.host_env_of sess.app) 0 text
+  Wow.UiHost.flush_commits_now (Wow.Ui.host_env_of sess.app)
+  ok
+
+/// Simulates pressing Enter on the roster's `EditBox`.
+submit_roster_input : RosterSession ->{} Bool
+let submit_roster_input sess =
+  let ok = Wow.UiHost.submit_input_at (Wow.Ui.host_env_of sess.app) 0
+  Wow.UiHost.flush_commits_now (Wow.Ui.host_env_of sess.app)
+  ok
+
+/// Scrolls the roster's `ScrollFrame` to vertical `offset`.
+scroll_roster : RosterSession -> Float ->{} Bool
+let scroll_roster sess offset = Wow.UiHost.scroll_at (Wow.Ui.host_env_of sess.app) 0 offset
+
+/// Closes the roster UI root, returning all row, button, text, input, and scroll
+/// frames to their pools and detaching all handlers.
+close_roster : RosterSession ->{} Unit
+let close_roster sess = Wow.Ui.close_app sess.app
+
+/// Returns the live `Wow.Frame.Frame` wrapper handles of visible keyed rows in order.
+roster_row_frames : RosterSession ->{} List Wow.Frame.Frame
+let roster_row_frames sess = Wow.UiHost.row_frames_of (Wow.Ui.host_env_of sess.app)
+
+/// Returns a deterministic summary of roster row pool stats, coalesced commits,
+/// scroll/filter state, attached scripts, and visible widget texts.
+roster_summary : RosterSession ->{} String
+let roster_summary sess =
+  let env = Wow.Ui.host_env_of sess.app
+  let root = Wow.Ui.root_of sess.app
+  let m = Mvu.model_of root
+  let rp = Wow.UiHost.row_pool_stats env
+  let perf = Wow.UiHost.perf_snapshot env
+  let shown = Wow.Frame.is_shown (Wow.UiHost.root_frame_of env)
+  "rows="
+    ++ show (List.length m.rows)
+    ++ "|filter="
+    ++ m.filter
+    ++ "|shown="
+    ++ show shown
+    ++ "|row_pool="
+    ++ show rp.in_use
+    ++ "/"
+    ++ show rp.idle
+    ++ "/"
+    ++ show rp.created
+    ++ "/"
+    ++ show rp.recycled
+    ++ "|marks="
+    ++ show (Wow.UiHost.commit_mark_count env)
+    ++ "|flushes="
+    ++ show (Wow.UiHost.commit_flush_count env)
+    ++ "|armed="
+    ++ show (Wow.UiHost.scheduler_is_armed env)
+    ++ "|bindings="
+    ++ show (Mvu.live_bindings root)
+    ++ "|writes="
+    ++ show perf.widget_writes
+    ++ "|skipped="
+    ++ show perf.skipped_writes
+    ++ "|scripts="
+    ++ show (Wow.UiHost.count_attached_scripts env)
+    ++ "|texts="
+    ++ join_texts (Wow.UiHost.collect_visible_texts env)

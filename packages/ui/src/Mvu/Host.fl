@@ -1,0 +1,103 @@
+/// Portable imperative node-operation host contract (`Host h`).
+///
+/// Imperative UI hosts (DOM, terminal, in-memory test host, and World of
+/// Warcraft frames) implement these operations so the portable MVU runtime
+/// mounts, updates holes, reconciles keyed lists, dispatches events, and
+/// tears down subtrees without platform branches in component code.
+module Mvu.Host exposing (
+  BindingId,
+  DefaultDecision(..),
+  ElementKind(..),
+  EventKind(..),
+  EventPayload(..),
+  EventSink,
+  Host,
+  HostCap(..),
+  HostSupports,
+  PropValue(..),
+  RenderBinding,
+  noop_sink,
+)
+
+import Mvu.Style
+
+/// Portable element kinds shared across hosts.
+type ElementKind =
+  | ElStack
+  | ElRow
+  | ElText
+  | ElButton
+  | ElInput
+  | ElScroll
+  | ElList
+  | ElRowItem
+  | ElImage
+  | ElWebTag String
+
+/// Typed property values written to host nodes via `set_prop`.
+type PropValue =
+  | PropString String
+  | PropFloat Float
+  | PropInt Int
+  | PropBool Bool
+  | PropDirection Mvu.Style.Direction
+  | PropSpace Mvu.Style.Space
+  | PropSize Mvu.Style.Size
+  | PropAlign Mvu.Style.Align
+  | PropFont Mvu.Style.FontToken
+  | PropColor Mvu.Style.ColorToken
+
+/// Interactive event kinds supported by node bindings.
+type EventKind = KindClick | KindInput | KindSubmit | KindScroll
+
+/// Typed snapshot copied by the host while an event callback is valid.
+type EventPayload = EvClick | EvInput String | EvSubmit String | EvScroll Float
+
+/// Synchronous default-action decision returned from `EventSink.dispatch`.
+type DefaultDecision = AllowDefault | PreventDefault
+
+/// Opaque binding slot identifier within a mounted UI root.
+type alias BindingId = Int
+
+/// Declarative event binding attached to a host node.
+type alias RenderBinding = {
+  id : BindingId
+  ev_kind : EventKind
+}
+
+/// Callback sink passed to `set_events`; revoked sinks return `AllowDefault`
+/// without delivering messages.
+type alias EventSink = {
+  dispatch : BindingId -> EventPayload ->{} DefaultDecision
+}
+
+/// Optional host capability markers.
+type HostCap = CapFrames | CapPooling | CapScroll | CapWeb
+
+/// Host capability descriptor.
+type alias HostSupports = {
+  elements : List ElementKind
+  events : List EventKind
+  capabilities : List HostCap
+}
+
+/// Node-operation host interface parameterized by concrete host handle `h`.
+type alias Host h = {
+  create_element : ElementKind ->{} h
+  create_text : String ->{} h
+  set_text : h -> String ->{} Unit
+  set_attr : h -> String -> Option String ->{} Unit
+  set_prop : h -> String -> PropValue ->{} Unit
+  insert_before : h -> h -> Option h ->{} Unit
+  remove : h ->{} Unit
+  set_events : h -> List RenderBinding -> EventSink ->{} Unit
+  commit : Unit ->{} Unit
+  unmount_root : h ->{} Unit
+  supports : HostSupports
+}
+
+/// Inert event sink used during teardown after a root has closed.
+noop_sink : EventSink
+let noop_sink = {
+  dispatch = fun _ _ -> AllowDefault
+}
