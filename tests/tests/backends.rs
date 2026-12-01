@@ -5,6 +5,8 @@ mod common;
 
 #[path = "backends/love_bundle.rs"]
 mod love_bundle;
+#[path = "backends/lua_ffi_import.rs"]
+mod lua_ffi_import;
 #[path = "backends/lua_observations.rs"]
 mod lua_observations;
 #[path = "backends/lua_profiles.rs"]

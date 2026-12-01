@@ -36,6 +36,7 @@ flick-backend = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a2
 flick-backend-support = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593", default-features = false, features = ["typed-ir"] }
 flick-ir = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593", features = ["cbor"] }
 flick-pretty = { git = "https://github.com/bondiano/flick-lang", rev = "0b737a228ad0c7b28695565a2b824c58f26bd593" }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.1.8"
 

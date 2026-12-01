@@ -107,8 +107,10 @@ fn descriptor_publishes_versioned_lua_value_abi_and_adapters() {
         adapter_names,
         [
             "this",
+            "method",
             "variadic",
             "returns",
+            "yields",
             "lookup",
             "metamethod",
             "reentrancy",
@@ -437,4 +439,87 @@ fn host_exports_emit_uncurried_lua_wrappers_and_reject_invalid_exports() {
             .any(|d| d.code == "P012" && d.message.contains("invalid Lua export name `end`")),
         "{errs:#?}"
     );
+}
+
+#[test]
+fn method_and_yields_adapters_lower_cleanly_and_wow_refuses_yields() {
+    let handle = TypeRef::new(IrType::Named {
+        module: "App".into(),
+        name: "Sock".into(),
+        args: vec![],
+    });
+    let recv_item = Item {
+        kind: ItemKind::Foreign(Foreign {
+            name: "sock_read".into(),
+            source_name: None,
+            mode: ForeignMode::Async,
+            binding: Binding::Global {
+                name: "receive".into(),
+            },
+            stages: vec![true],
+            dicts: 0,
+            arity: 1,
+            adapter: Adapter {
+                words: vec![
+                    BackendAdapter {
+                        name: "method".into(),
+                        args: vec![],
+                        span: span(2, 8),
+                    },
+                    BackendAdapter {
+                        name: "yields".into(),
+                        args: vec![],
+                        span: span(9, 15),
+                    },
+                ],
+                ..Adapter::default()
+            },
+            catch: None,
+            type_params: vec![],
+            ty: Some(TypeRef::new(IrType::Fun {
+                param: handle,
+                stage: Stage::Runtime,
+                result: named("String", vec![]),
+            })),
+        }),
+        span: span(0, 20),
+    };
+    let use_recv = function(
+        "main",
+        expr(
+            ExprKind::Global {
+                module: "App".into(),
+                name: "sock_read".into(),
+                type_args: vec![],
+            },
+            25,
+            34,
+        ),
+    );
+    let prog = Program::new(
+        "test",
+        vec![module("App", vec![recv_item, use_recv])],
+        lang_items(),
+        &|_| "App.fl".into(),
+    );
+    let love_req = build_request("love", &["lua", "lua51"], &prog, own_app());
+    let built = Lua
+        .generate(&love_req, &mut NoInputs)
+        .expect("LÖVE profile admits coroutine suspension with `method` + `yields`");
+    let app_lua = str::from_utf8(
+        &built
+            .artifacts
+            .iter()
+            .find(|a| a.path == "App.lua")
+            .expect("App.lua")
+            .bytes,
+    )
+    .expect("utf8");
+    assert!(app_lua.contains(":receive("), "{app_lua}");
+
+    let wow_req = build_request("wow-retail", &["lua", "lua51"], &prog, own_app());
+    let wow_errs = Lua
+        .check_target(&wow_req, &mut NoInputs)
+        .expect_err("WoW profile refuses `yields` / `Async` suspension");
+    assert!(wow_errs.iter().any(|d| d.code == "P012"), "{wow_errs:#?}");
 }

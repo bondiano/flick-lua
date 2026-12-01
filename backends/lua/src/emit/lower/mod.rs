@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 use flick_backend_support::{Known, reach};
-use flick_ir::{Constructor, Expr as IrExpr, ItemKind, Program, Span, TypeDecl};
+use flick_ir::{Binding, Constructor, Expr as IrExpr, ItemKind, Program, Span, TypeDecl};
 
 use super::ast::{BinOp, Block, Expr, ExprKind, Field, LastKind, Name, Stmt, StmtKind, UnOp};
 use super::cost::bridge;
@@ -58,6 +58,7 @@ use crate::observations::LuaObservations;
 use crate::opt;
 use crate::opt::lower_scalar::OptLowerState;
 use crate::profiles::{Dialect, HostProfile};
+use crate::value_abi;
 
 /// Where the value of an expression goes.
 #[derive(Debug, Clone)]
@@ -163,12 +164,10 @@ impl<'p> Lowering<'p> {
                             hosts.insert("pcall");
                         }
                         match &f.binding {
-                            flick_ir::Binding::Global { name } if !f.adapter.has_word("this") => {
+                            Binding::Global { name } if !value_abi::is_method_call(&f.adapter) => {
                                 hosts.insert(name.split('.').next().unwrap_or(name));
                             }
-                            flick_ir::Binding::Module { from, .. }
-                                if !from.starts_with("flick:") =>
-                            {
+                            Binding::Module { from, .. } if !from.starts_with("flick:") => {
                                 hosts.insert("require");
                             }
                             _ => {}

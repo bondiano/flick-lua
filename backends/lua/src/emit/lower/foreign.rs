@@ -12,6 +12,7 @@ use super::super::names::{KERNEL, MODULE, NAMESPACE, is_identifier};
 use super::Lowering;
 use super::foreign_abi::AbiType;
 use crate::observations::LuaObservations;
+use crate::value_abi;
 
 /// The specifier of the JS globals of the kernel in `kernel.txt`.
 const GLOBAL: &str = "global";
@@ -153,7 +154,8 @@ impl Lowering<'_> {
         {
             return self.kernel_function(f, from, name);
         }
-        if !matches!(f.mode, ForeignMode::Pure | ForeignMode::Sync) {
+        let yielding_coroutine = f.mode == ForeignMode::Async && f.adapter.has_word("yields");
+        if !matches!(f.mode, ForeignMode::Pure | ForeignMode::Sync) && !yielding_coroutine {
             return Err(
                 "asynchronous or host-effect foreign calls are not implemented on the Lua target yet",
             );
@@ -163,7 +165,7 @@ impl Lowering<'_> {
                 "dictionaries or `owned` on host foreign calls are not implemented on the Lua target yet",
             );
         }
-        let this = f.adapter.has_word("this");
+        let this = value_abi::is_method_call(&f.adapter);
         let variadic = f.adapter.has_word("variadic");
         let returns_word = f
             .adapter

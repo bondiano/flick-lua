@@ -59,7 +59,7 @@ update-component: lua-component
 check-component: lua-component
     node tools/backend-package/index.mjs check lua
     @echo "component.wasm: $(wc -c < backends/lua/package/component.wasm) bytes, $(gzip -6c backends/lua/package/component.wasm | wc -c) gzipped"
-    test $(wc -c < backends/lua/package/component.wasm) -le 4430000 # reason: pure Json, JsonPointer, JsonPatch, JsonSchema, Codec, and Schema Lua kernel runtime (+154,314 bytes: 4,413,775 bytes raw, 4,259,461 bytes before)
+    test $(wc -c < backends/lua/package/component.wasm) -le 5225000 # reason: add static lua:ffi import and lua:ffi check commands with serde_json/toml parsers for Luau, LuaLS, Roblox, LÖVE, and WoW definitions (+791,857 bytes: 5,205,632 bytes raw, 4,413,775 bytes before)
 
 # Check `.fl` formatting across packages, examples, workloads, and fixtures, and verify `packages/love` and `packages/wow` pack cleanly.
 check-fl flick_bin=flick:

@@ -118,7 +118,7 @@ Inside `flick repl` (and from the CLI):
 
 ### 5. Custom Embedded Hosts (OpenResty/Nginx, Roblox/Luau, Game Engines)
 
-See **[`docs/custom-hosts.md`](docs/custom-hosts.md)**, **[`docs/lua-ffi.md`](docs/lua-ffi.md)**, and **[`docs/backends/lua-profiles.md`](docs/backends/lua-profiles.md)** for the `flick.lua-ffi@0.1.0` value ABI, host observations, `@export` entrypoints, and custom sandbox global snapshots.
+See **[`docs/custom-hosts.md`](docs/custom-hosts.md)**, **[`docs/lua-ffi.md`](docs/lua-ffi.md)** ([русский](docs/ru/lua-ffi.md)), and **[`docs/backends/lua-profiles.md`](docs/backends/lua-profiles.md)** for the `flick.lua-ffi@0.1.0` value ABI, host observations, `lua:ffi import` / `lua:ffi check`, `@export` entrypoints, and custom sandbox global snapshots.
 
 ---
 

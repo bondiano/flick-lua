@@ -2,6 +2,12 @@
 //! of `profiles/` record them with their evidence; a test keeps this table
 //! equal to those files.
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileKind {
+    Pinned,
+    CustomHost,
+}
+
 pub(crate) struct HostProfile {
     /// The platform of the environment `lua/<platform>`.
     pub platform: &'static str,
@@ -30,6 +36,8 @@ pub(crate) struct HostProfile {
     pub needs: &'static [(&'static str, &'static str)],
     /// Every global path the host defines, one per line.
     pub api: &'static str,
+    /// Whether this profile is a built-in pinned host or an opted-in `[host]` package.
+    pub kind: ProfileKind,
 }
 
 pub(crate) const PROFILES: &[HostProfile] = &[
@@ -47,6 +55,7 @@ pub(crate) const PROFILES: &[HostProfile] = &[
         suspension: true,
         needs: &[("bit", "luajit"), ("jit", "jit")],
         api: include_str!("../profiles/api/love-11.5.txt"),
+        kind: ProfileKind::Pinned,
     },
     HostProfile {
         platform: "wow-forever",
@@ -62,6 +71,7 @@ pub(crate) const PROFILES: &[HostProfile] = &[
         suspension: false,
         needs: &[],
         api: include_str!("../profiles/api/wow-forever.txt"),
+        kind: ProfileKind::Pinned,
     },
     HostProfile {
         platform: "wow-retail",
@@ -77,17 +87,79 @@ pub(crate) const PROFILES: &[HostProfile] = &[
         suspension: false,
         needs: &[],
         api: include_str!("../profiles/api/wow-retail.txt"),
+        kind: ProfileKind::Pinned,
     },
 ];
+
+static CUSTOM_LUA51_PROFILE: HostProfile = HostProfile {
+    platform: "custom",
+    title: "Custom Lua 5.1 / Luau host",
+    build: "lua-5.1",
+    interface: None,
+    id: "lua-5.1",
+    version: "5.1.5",
+    short_version: "5.1",
+    dialects: &["lua51"],
+    luajit: false,
+    require: true,
+    suspension: true,
+    needs: &[],
+    api: include_str!("../profiles/api/lua-5.1.txt"),
+    kind: ProfileKind::CustomHost,
+};
+
+static CUSTOM_LUAJIT_PROFILE: HostProfile = HostProfile {
+    platform: "custom",
+    title: "Custom LuaJIT 2.1 host",
+    build: "luajit-2.1",
+    interface: None,
+    id: "luajit-2.1",
+    version: "2.1",
+    short_version: "2.1",
+    dialects: &["lua51", "luajit"],
+    luajit: true,
+    require: true,
+    suspension: true,
+    needs: &[("bit", "luajit"), ("jit", "jit")],
+    api: include_str!("../profiles/api/luajit-2.1.txt"),
+    kind: ProfileKind::CustomHost,
+};
 
 pub(crate) fn find(platform: &str) -> Option<&'static HostProfile> {
     PROFILES.iter().find(|p| p.platform == platform)
 }
 
+/// Resolves either a built-in pinned [`HostProfile`] or an opted-in custom
+/// `[host]` package profile (`custom-host` tag or `[target.lua] custom-host = true`).
+pub(crate) fn resolve(request: &flick_backend::BuildRequest) -> Option<&'static HostProfile> {
+    if let Some(builtin) = find(&request.target.environment.platform) {
+        return Some(builtin);
+    }
+    let opted_in = request.target.host_package.is_some()
+        && (request.target.tags.iter().any(|t| t == "custom-host")
+            || request
+                .target
+                .options
+                .iter()
+                .any(|o| o.key == "custom-host" && o.value == "true"));
+    if !opted_in {
+        return None;
+    }
+    if request.target.tags.iter().any(|t| t == "luajit") {
+        Some(&CUSTOM_LUAJIT_PROFILE)
+    } else {
+        Some(&CUSTOM_LUA51_PROFILE)
+    }
+}
+
 impl HostProfile {
     /// Whether the API snapshot defines the global path `name`.
     pub fn defines(&self, name: &str) -> bool {
-        self.api.lines().any(|line| line == name)
+        self.kind == ProfileKind::CustomHost || self.api.lines().any(|line| line == name)
+    }
+
+    pub const fn is_custom_host(&self) -> bool {
+        matches!(self.kind, ProfileKind::CustomHost)
     }
 
     /// Whether this profile targets a World of Warcraft addon host.

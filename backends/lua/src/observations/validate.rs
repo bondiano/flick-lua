@@ -14,6 +14,7 @@ use crate::profiles::{HostProfile, PROFILES};
 use crate::reach::Reached;
 use crate::refusal;
 use crate::secrets::SecretTypes;
+use crate::value_abi;
 
 fn wire_span(span: flick_ir::Span) -> WireSpan {
     WireSpan {
@@ -38,6 +39,7 @@ pub(crate) fn validate_foreign(
     foreign: &Foreign,
     binding_span: flick_ir::Span,
     profile: &HostProfile,
+    active_platform: &str,
     ty_parts: Option<&(Vec<(&TypeRef, flick_ir::Stage)>, &IrType)>,
     secrets: &SecretTypes,
     errors: &mut Vec<Diagnostic>,
@@ -93,7 +95,14 @@ pub(crate) fn validate_foreign(
 
     // 4. Profile/version provenance check (`provenance` or profile-pinned `reviewed`).
     if let Some((raw, span)) = &obs.provenance {
-        validate_provenance(&foreign.name, raw, wire_span(*span), profile, errors);
+        validate_provenance(
+            &foreign.name,
+            raw,
+            wire_span(*span),
+            profile,
+            active_platform,
+            errors,
+        );
     }
     if let Some(word) = foreign.adapter.word("reviewed")
         && let [AdapterArg::String(reviewed)] = word.args.as_slice()
@@ -104,6 +113,7 @@ pub(crate) fn validate_foreign(
             reviewed,
             wire_span(word.span),
             profile,
+            active_platform,
             errors,
         );
     }
@@ -131,7 +141,9 @@ fn validate_lookup_conflicts(
     errors: &mut Vec<Diagnostic>,
 ) {
     let lspan = Some(span);
-    if !matches!(foreign.binding, Binding::Global { .. }) || foreign.adapter.has_word("this") {
+    if !matches!(foreign.binding, Binding::Global { .. })
+        || value_abi::is_method_call(&foreign.adapter)
+    {
         push_unique(
             errors,
             format!(
@@ -280,10 +292,27 @@ fn validate_provenance(
     raw: &str,
     span: WireSpan,
     profile: &HostProfile,
+    active_platform: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
     match ProfileProvenance::parse(raw) {
         Err(why) => push_unique(errors, format!("{why} on `{name}`"), Some(span)),
+        Ok(prov) if profile.is_custom_host() => {
+            let matches_custom = prov.profile == active_platform
+                || prov.profile == format!("lua/{active_platform}")
+                || prov.profile == format!("host-{active_platform}");
+            if !matches_custom {
+                push_unique(
+                    errors,
+                    format!(
+                        "stale or mismatched profile/version provenance `{}` on `{name}`: \
+                         active host is `lua/{active_platform}`",
+                        prov.format()
+                    ),
+                    Some(span),
+                );
+            }
+        }
         Ok(prov)
             if !prov.matches_host(
                 profile.id,

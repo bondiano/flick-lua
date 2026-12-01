@@ -37,7 +37,7 @@ struct Rules<'a> {
 pub(crate) fn check(request: &BuildRequest) -> Result<(Program, Reached), Vec<Diagnostic>> {
     let mut errors = check_foreign_abis(request);
     let platform = request.target.environment.platform.as_str();
-    let Some(profile) = profiles::find(platform) else {
+    let Some(profile) = profiles::resolve(request) else {
         let known: Vec<String> = PROFILES
             .iter()
             .map(|p| format!("`lua/{}`", p.platform))
@@ -89,6 +89,7 @@ pub(crate) fn check(request: &BuildRequest) -> Result<(Program, Reached), Vec<Di
                 foreign,
                 *decl_span,
                 rules.profile,
+                platform,
                 &known,
                 &secrets,
                 &mut errors,
@@ -187,6 +188,7 @@ fn check_foreign_details(
     foreign: &Foreign,
     decl_span: flick_ir::Span,
     profile: &HostProfile,
+    active_platform: &str,
     known: &Known<'_>,
     secrets: &SecretTypes,
     errors: &mut Vec<Diagnostic>,
@@ -209,6 +211,7 @@ fn check_foreign_details(
         foreign,
         decl_span,
         profile,
+        active_platform,
         ty_parts.as_ref(),
         secrets,
         errors,
@@ -234,19 +237,24 @@ fn check_adapter_word(
         }
     };
     match word.name.as_str() {
-        "this" => {
+        "this" | "method" => {
+            let label = word.name.as_str();
             if foreign.arity == 0 {
-                push_err(
-                    "`this` requires at least one parameter for the Lua receiver (`self`)"
-                        .to_owned(),
-                );
+                push_err(format!(
+                    "`{label}` requires at least one parameter for the Lua receiver (`self`)"
+                ));
             }
             if let Binding::Global { name } = &foreign.binding
                 && !is_identifier(name)
             {
                 push_err(format!(
-                    "`this` on a global Lua binding takes a single method identifier, not `{name}`"
+                    "`{label}` on a global Lua binding takes a single method identifier, not `{name}`"
                 ));
+            }
+        }
+        "yields" => {
+            if foreign.mode != ForeignMode::Async {
+                push_err("`yields` requires an `{Async}` foreign signature".to_owned());
             }
         }
         "variadic" => {
@@ -448,7 +456,7 @@ impl Rules<'_> {
                     )
                 })
             }
-            Binding::Global { .. } if foreign.adapter.has_word("this") => None,
+            Binding::Global { .. } if value_abi::is_method_call(&foreign.adapter) => None,
             Binding::Global { name } => {
                 let root = name.split('.').next().unwrap_or(name);
                 if let Some((_, tag)) = profile.needs.iter().find(|(r, _)| *r == root)
