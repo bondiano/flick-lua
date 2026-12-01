@@ -39,6 +39,7 @@ local function decode(s, i)
   end
   return 0xFFFD, 1
 end
+K.decode = decode
 
 -- `r` in WTF-8.
 local function encode(r)
@@ -93,6 +94,7 @@ local function from_units(us, from, to)
   end
   return concat(out)
 end
+K.from_units = from_units
 
 -- The number of UTF-16 code units: one for each lead byte, two for the
 -- lead byte of a code point past the BMP.

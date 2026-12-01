@@ -1,0 +1,97 @@
+// Pure Json, JsonPointer, JsonPatch, Codec blocks, Schema validation,
+// JSON Schema 2020-12 export, Differ.json_patch, and Redacted across Lua hosts.
+module App exposing (main, run_suite)
+
+import Checks
+import Codec
+import Differ
+import Json
+import JsonPatch
+import JsonPointer
+import Redacted
+import Result
+import Schema
+import String
+
+type alias User = { name : String; role : String; tag : Option String }
+  deriving Schema
+
+refined type Email = String where Checks.email
+  deriving Eq, Show, Schema
+
+user_codec : PureCodec Json User
+let user_codec =
+  ignore_extra_fields
+    (codec User.schema {
+      name = field "user_name" String.json
+      role = on_missing (fun () -> "guest") (field "role" String.json)
+      tag = optional_field "tag" String.json
+    })
+
+roundtrip_json : String -> String
+let roundtrip_json src =
+  match Json.parse src with
+  | Err (SchemaError issues) -> String.join "; " (List.map (fun i -> i.message) issues)
+  | Ok raw ->
+    match Codec.decode_result Json.json raw with
+    | Ok j -> Json.stringify j
+    | Err (SchemaError issues) ->
+      String.join "; " (List.map (fun i -> i.path ++ ":" ++ i.message) issues)
+
+run_suite : String ->{} String
+let run_suite prefix =
+  let j_order =
+    roundtrip_json ("{\"b\":1,\"2\":2,\"1\":3,\"s\":\"\\ud83d\",\"p\":\"" ++ prefix ++ "\"}")
+  let j_err = roundtrip_json "[1,]"
+  let dec_user =
+    match Json.parse "{\"user_name\":\"Ada\",\"extra\":99}" with
+    | Ok raw -> show (Codec.decode_result user_codec raw)
+    | Err _ -> "parse-err"
+  let enc_user =
+    match Codec.encode_result user_codec { name = "Ada"; role = "admin"; tag = Some "v1" } with
+    | Ok j -> Json.stringify j
+    | Err _ -> "enc-err"
+  let email_schema_ok =
+    match Codec.json_schema "Email" (Codec.json Email.schema) with
+    | Ok text -> String.contains "\"format\": \"email\"" text
+    | Err _ -> false
+  let valid_ok =
+    Schema.validate User.schema (Codec.value_to_unknown { name = "Ada"; role = "dev"; tag = None })
+      == Ok { name = "Ada"; role = "dev"; tag = None }
+  let differ = Differ.json_patch (Codec.json User.schema)
+  let u1 = { name = "Ada"; role = "guest"; tag = None }
+  let u2 = { name = "Ada"; role = "admin"; tag = Some "ok" }
+  let patch = Differ.diff u1 u2 differ
+  let diff_ok = Differ.patch u1 patch differ == u2
+  let ptr_ok =
+    JsonPointer.parse_uri_fragment "#/a~01b/c%2Fd/e~1f" == Some ["a~1b", "c", "d", "e/f"]
+      && Result.is_ok
+        (
+          match Json.parse "[10,20]" with
+          | Ok raw ->
+            match Codec.decode_result Json.json raw with
+            | Ok arr -> JsonPatch.apply [JsonPatch.Remove "/0"] arr
+            | Err _ -> Err (JsonPatch.PatchError "bad")
+          | Err _ -> Err (JsonPatch.PatchError "bad")
+        )
+  let sec = Redacted.make ("secret-" ++ prefix)
+  let sec_masked =
+    match Codec.encode_result Redacted.json_masked sec with
+    | Ok j -> Json.stringify j
+    | Err _ -> "err"
+  let red_ok =
+    show sec == "<redacted>"
+      && Redacted.reveal sec == ("secret-" ++ prefix)
+      && sec_masked == "\"<redacted>\""
+  j_order
+    ++ "\n"
+    ++ j_err
+    ++ "\n"
+    ++ dec_user
+    ++ "\n"
+    ++ enc_user
+    ++ "\n"
+    ++ show (email_schema_ok, valid_ok, diff_ok, ptr_ok, red_ok)
+
+main : Unit
+let main = ()

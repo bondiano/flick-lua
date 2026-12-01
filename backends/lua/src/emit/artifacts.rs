@@ -40,6 +40,21 @@ pub(crate) const KERNEL_CHUNKS: &[(&str, &str)] = &[
     ("runtime", include_str!("../../kernel/runtime.lua")),
     ("stdlib_rt", include_str!("../../kernel/stdlib_rt.lua")),
     ("sched", include_str!("../../kernel/sched.lua")),
+    ("json", include_str!("../../kernel/json.lua")),
+    ("json_patch", include_str!("../../kernel/json_patch.lua")),
+    ("schema_core", include_str!("../../kernel/schema_core.lua")),
+    ("schema", include_str!("../../kernel/schema.lua")),
+    ("schema_fln", include_str!("../../kernel/schema_fln.lua")),
+    ("codec", include_str!("../../kernel/codec.lua")),
+    (
+        "schema_export",
+        include_str!("../../kernel/schema_export.lua"),
+    ),
+    (
+        "codec_strings",
+        include_str!("../../kernel/codec_strings.lua"),
+    ),
+    ("codec_more", include_str!("../../kernel/codec_more.lua")),
 ];
 
 /// The runner a test build loads after every chunk.

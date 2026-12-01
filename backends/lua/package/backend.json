@@ -3,7 +3,7 @@
     "id": "flick/lua",
     "version": "0.1.0"
   },
-  "sha256": "10f917312ed449a31d0626c52bcb6f412b980b623252272571fb32a8181a22a0",
+  "sha256": "d06f236a724267b970e2a22af7fd7198beeb9591565a06cc970dab6a79ebcac2",
   "backend_api": {
     "minimum": "0.1.0",
     "maximum_exclusive": "0.2.0"

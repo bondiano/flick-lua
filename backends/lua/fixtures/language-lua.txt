@@ -4,11 +4,10 @@
 # runtime (#833).
 #
 # Remaining tests/language modules not yet in this list (first refusal on lua/love):
-# - Adts, FlnCodec, FlnEntity, Records, Schemas: `Schema.*` (`schemaAdtOf`, `schemaLiterals`, `schemaInt`, `schemaNumber`, `schemaRecursive`)
 # - BigDecimalRounding, BigDecimals, EqInstances: `BigDecimal.*` (`decimalFromInteger`, `decimalFromString`, `decimalCompare`)
 # - Chunk, CollectionClasses, CollectionClassLaws: `Chunk.Core.*` (`chunkAppend`, `chunkConcat`, `isEmpty` from `flick:Chunk`)
-# - Json, Options: `Json.*` / `Codec.*` (`jsonParse`, `jsonStringify`, `codecEncodeResult`, `codecDecodeResult`)
 # - Time: `Duration.*` (`durationMillis`, `flick:Duration/toNanos`, `durationFormat`)
+Adts
 Arenas
 Assertions
 BigInts
@@ -20,22 +19,28 @@ Effects
 Equality
 FixedWidth
 Fln
+FlnCodec
+FlnEntity
 Floats
 Functions
 GadtRows
 HashTries
 Ints
+Json
 Lists
 Loops
 Mutation
 NumericBoundaries
+Options
 OrderedMap
 OrderedSet
 Patterns
 PriorityQueue
 PriorityQueuePaths
 Properties
+Records
 Recursion
+Schemas
 Seqs
 Show
 Strings

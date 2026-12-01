@@ -59,7 +59,7 @@ update-component: lua-component
 check-component: lua-component
     node tools/backend-package/index.mjs check lua
     @echo "component.wasm: $(wc -c < backends/lua/package/component.wasm) bytes, $(gzip -6c backends/lua/package/component.wasm | wc -c) gzipped"
-    test $(wc -c < backends/lua/package/component.wasm) -le 4265000 # reason: full Ir::Generate/Ir::Each/Ir::Yield lowering and K.seqStep/K.seqGen runtime (+28,538 bytes: 4,253,041 bytes raw, 4,224,503 bytes before)
+    test $(wc -c < backends/lua/package/component.wasm) -le 4430000 # reason: pure Json, JsonPointer, JsonPatch, JsonSchema, Codec, and Schema Lua kernel runtime (+154,314 bytes: 4,413,775 bytes raw, 4,259,461 bytes before)
 
 # Check `.fl` formatting across packages, examples, workloads, and fixtures, and verify `packages/love` and `packages/wow` pack cleanly.
 check-fl flick_bin=flick:
