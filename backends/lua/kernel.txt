@@ -316,7 +316,18 @@ recordProject implemented
 recordMergeDisjoint implemented
 recordLabels implemented
 fiberJoin refused suspends
+genConstant implemented
+genNumber implemented
+genInt implemented
+genBool implemented
+genString implemented
+genList implemented
+genOneOf implemented
+genPair implemented
+genFunction implemented
+genMap implemented
 testPure implemented
+testProperty implemented
 testGroup implemented
 testSkip implemented
 testOnly implemented

@@ -1,13 +1,13 @@
 # The modules of tests/language the Lua target runs (`just kernel-lua`), each
-# compared with its report on JS: those whose pure tests reach only what the
-# Lua kernel has (#831). Their effect tests wait for the Lua runtime (#833).
+# compared with its report on JS: those whose pure and property tests reach
+# only what the Lua kernel has (#831). Their effect tests wait for the Lua
+# runtime (#833).
 #
 # Remaining tests/language modules not yet in this list (first refusal on lua/love):
 # - Adts, FlnCodec, FlnEntity, Records, Schemas: `Schema.*` (`schemaAdtOf`, `schemaLiterals`, `schemaInt`, `schemaNumber`, `schemaRecursive`)
+# - BigDecimalRounding, BigDecimals, EqInstances: `BigDecimal.*` (`decimalFromInteger`, `decimalFromString`, `decimalCompare`)
 # - Chunk, CollectionClasses, CollectionClassLaws: `Chunk.Core.*` (`chunkAppend`, `chunkConcat`, `isEmpty` from `flick:Chunk`)
-# - EqInstances: `BigDecimal.*` (`decimalFromInteger`, `decimalFromString`, `decimalCompare`)
 # - Json, Options: `Json.*` / `Codec.*` (`jsonParse`, `jsonStringify`, `codecEncodeResult`, `codecDecodeResult`)
-# - OrderedMap, OrderedSet, PriorityQueue, Properties: `Test.property` / `Gen.*` (`testProperty`, `genInt`, `genPair`, `genList`)
 # - Time: `Duration.*` (`durationMillis`, `flick:Duration/toNanos`, `durationFormat`)
 Arenas
 Assertions
@@ -29,8 +29,12 @@ Lists
 Loops
 Mutation
 NumericBoundaries
+OrderedMap
+OrderedSet
 Patterns
+PriorityQueue
 PriorityQueuePaths
+Properties
 Recursion
 Seqs
 Show

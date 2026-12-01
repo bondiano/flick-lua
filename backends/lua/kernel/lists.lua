@@ -1,7 +1,6 @@
--- The Lua primitive kernel: lists, record rows, and the tests a test module
--- builds. A list is a table of its elements from 1; no element is `nil`
--- (`Unit` is `true`), so `#` is its length. A record is a table of its
--- labels.
+-- The Lua primitive kernel: lists, record rows, and lazy `Seq` streams.
+-- A list is a table of its elements from 1; no element is `nil` (`Unit` is
+-- `true`), so `#` is its length. A record is a table of its labels.
 local _, ns = ...
 local K = ns.k
 
@@ -131,40 +130,6 @@ function K.recordLabels(_, r)
     return K.compare_strings(a, b) < 0
   end)
   return out
-end
-
--- `Test.test`, `Test.group`, `Test.skip` and `Test.only`: the tree the
--- runner walks, as the JS runtime's `testing.ts` builds it.
-
-function K.testPure(name, body)
-  return { kind = "pure", name = name, body = body }
-end
-
--- An effect test: the runner reports it skipped and never runs its task,
--- which the backend does not generate.
-function K.testEffect(name)
-  return { kind = "effect", name = name }
-end
-
-function K.testGroup(name, tests)
-  return { kind = "group", name = name, tests = tests }
-end
-
-local function marked(test, mode)
-  local out = {}
-  for key, value in pairs(test) do
-    out[key] = value
-  end
-  out.mode = mode
-  return out
-end
-
-function K.testSkip(test)
-  return marked(test, "skip")
-end
-
-function K.testOnly(test)
-  return marked(test, "only")
 end
 
 -- `Record` dictionary helpers (`flick:Record`).
