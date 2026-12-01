@@ -119,7 +119,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "flick-backend"
 version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=0b737a228ad0c7b28695565a2b824c58f26bd593#0b737a228ad0c7b28695565a2b824c58f26bd593"
+source = "git+https://github.com/bondiano/flick-lang?rev=98434576d8d922d4b21b26116eaedb08d3b9b250#98434576d8d922d4b21b26116eaedb08d3b9b250"
 dependencies = [
  "caseless",
  "ciborium",
@@ -147,7 +147,7 @@ dependencies = [
 [[package]]
 name = "flick-backend-support"
 version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=0b737a228ad0c7b28695565a2b824c58f26bd593#0b737a228ad0c7b28695565a2b824c58f26bd593"
+source = "git+https://github.com/bondiano/flick-lang?rev=98434576d8d922d4b21b26116eaedb08d3b9b250#98434576d8d922d4b21b26116eaedb08d3b9b250"
 dependencies = [
  "flick-ir",
  "fln-literals",
@@ -164,7 +164,7 @@ dependencies = [
 [[package]]
 name = "flick-ir"
 version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=0b737a228ad0c7b28695565a2b824c58f26bd593#0b737a228ad0c7b28695565a2b824c58f26bd593"
+source = "git+https://github.com/bondiano/flick-lang?rev=98434576d8d922d4b21b26116eaedb08d3b9b250#98434576d8d922d4b21b26116eaedb08d3b9b250"
 dependencies = [
  "cbor4ii",
  "ciborium",
@@ -182,7 +182,7 @@ dependencies = [
 [[package]]
 name = "flick-pretty"
 version = "0.1.0"
-source = "git+https://github.com/bondiano/flick-lang?rev=0b737a228ad0c7b28695565a2b824c58f26bd593#0b737a228ad0c7b28695565a2b824c58f26bd593"
+source = "git+https://github.com/bondiano/flick-lang?rev=98434576d8d922d4b21b26116eaedb08d3b9b250#98434576d8d922d4b21b26116eaedb08d3b9b250"
 dependencies = [
  "typed-arena",
  "unicode-segmentation",

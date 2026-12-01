@@ -4,15 +4,19 @@
 # runtime (#833).
 #
 # Remaining tests/language modules not yet in this list (first refusal on lua/love):
-# - BigDecimalRounding, BigDecimals, EqInstances: `BigDecimal.*` (`decimalFromInteger`, `decimalFromString`, `decimalCompare`)
-# - Chunk, CollectionClasses, CollectionClassLaws: `Chunk.Core.*` (`chunkAppend`, `chunkConcat`, `isEmpty` from `flick:Chunk`)
+# - EqInstances: `Duration.*` (`durationZero`, `durationMillis`, `durationSeconds`, `durationCompare` from `flick:rt`)
 # - Time: `Duration.*` (`durationMillis`, `flick:Duration/toNanos`, `durationFormat`)
 Adts
 Arenas
 Assertions
+BigDecimalRounding
+BigDecimals
 BigInts
 Bytes
+Chunk
 ClassVariance
+CollectionClassLaws
+CollectionClasses
 Collections
 Defects
 Effects
