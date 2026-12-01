@@ -197,10 +197,10 @@ fn a_build_writes_a_chunk_per_module_and_a_rebuild_is_identical() {
 const KERNEL: &str = "_flick/lua-kernel/core.lua\n_flick/lua-kernel/strings.lua\n\
                       _flick/lua-kernel/lists.lua\n_flick/lua-kernel/bytes.lua\n\
                       _flick/lua-kernel/numbers.lua\n_flick/lua-kernel/bigint.lua\n\
-                      _flick/lua-kernel/widths.lua\n_flick/lua-kernel/ffi.lua\n\
-                      _flick/lua-kernel/cause.lua\n_flick/lua-kernel/runtime.lua\n\
-                      _flick/lua-kernel/stdlib_rt.lua\n_flick/lua-kernel/sched.lua\n\
-                      _flick/lua-kernel/lang.lua\n";
+                      _flick/lua-kernel/widths.lua\n_flick/lua-kernel/testing.lua\n\
+                      _flick/lua-kernel/ffi.lua\n_flick/lua-kernel/cause.lua\n\
+                      _flick/lua-kernel/runtime.lua\n_flick/lua-kernel/stdlib_rt.lua\n\
+                      _flick/lua-kernel/sched.lua\n_flick/lua-kernel/lang.lua\n";
 
 /// `wide` with `n` locals besides its parameter, all of them used.
 fn wide(n: usize) -> String {
@@ -343,4 +343,82 @@ fn a_wow_global_outside_the_api_snapshot_is_refused_at_its_use() {
         })
         .unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&out.stderr)));
     assert_eq!(slice(refused, app), "open_file");
+}
+
+#[test]
+#[ignore = "requires FLICK_BIN (just test-e2e)"]
+fn property_tests_match_js_cases_and_counterexamples_under_seed_one() {
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../backends/lua/package/component.wasm"),
+    )
+    .expect("the distributed Lua component");
+    let sha = flick_backend::sha256(&bytes);
+    let cfg = config(
+        "lua/love",
+        &sha,
+        "\n[tools]\n\"flick/lua\" = [\"lua\", \"luajit\"]\n",
+    );
+    let suite = r#"module PropCheck exposing (tests)
+
+type Tag = Empty | Box Int
+
+tests : List Test.Test
+let tests = [
+  Test.property "seed-1 int sequence" (Gen.int (-1000000) 1000000) (fun n ->
+    Test.is_true (show n) (n >= -1000000 && n <= 1000000)
+  ),
+  Test.property "failing int counterexample" (Gen.int (-50) 50) (fun n ->
+    Test.is_true "small" (n < 10)
+  ),
+  Test.property "failing pair counterexample" (Gen.pair (Gen.int 0 100) (Gen.string 5)) (fun (n, _s) ->
+    Test.is_true "nope" (n < 5)
+  ),
+  Test.property "failing function counterexample" (Gen.function (Gen.int 0 99)) (fun f ->
+    Test.equal [0, 0, 0] [f "a", f "b", f "\u{1F600}"]
+  ),
+  Test.property "failing option-result-adt preview" (Gen.constant (Some (Ok (Box 7) : Result String Tag))) (fun _ ->
+    Test.Failed "preview"
+  ),
+]
+"#;
+    let root = project(
+        "lua_property_seed_1",
+        &[
+            ("flick.toml", cfg.as_str()),
+            ("src/App.fl", MINIMAL),
+            ("test/PropCheck.fl", suite),
+        ],
+    );
+    fs::write(root.join("backend.wasm"), &bytes).expect("component");
+    let out = flick_in(
+        &root,
+        &["test", "--seed", "1", "--reporter", "json", "--offline"],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(report["seed"], 1);
+    assert_eq!(report["passed"], 1);
+    assert_eq!(report["failed"], 4);
+    let tests = report["tests"].as_array().expect("tests array");
+    assert_eq!(tests[0]["status"], "passed");
+    assert_eq!(tests[1]["kind"], "assertion");
+    assert_eq!(tests[1]["message"], "small (case 0: 13)");
+    assert_eq!(tests[2]["message"], "nope (case 0: [63,\"\"])");
+    assert_eq!(
+        tests[3]["message"],
+        "expected [0, 0, 0], got [28, 19, 39] (case 0: \"<function>\")"
+    );
+    let preview_msg = tests[4]["message"].as_str().expect("preview message");
+    assert!(
+        preview_msg.starts_with(
+            "preview (case 0: {\"_id\":\"Option\",\"_tag\":\"Some\",\"value\":{\"_id\":\"Result\",\"_tag\":\"Success\",\"value\":{\"_tag\":\"Box#"
+        ) && preview_msg.ends_with(",\"_0\":7}}})"),
+        "unexpected preview message: {preview_msg}"
+    );
 }

@@ -1,7 +1,8 @@
--- The runner of `flick test` on a Lua interpreter: the pure tests of each
--- test module, selected, run and reported as `runtime/src/core/suites.ts`
--- does, with the same human and JSON reports and exit code. Only a test
--- build loads it; it reads the interpreter's `io` and `os`.
+-- The runner of `flick test` on a Lua interpreter: the pure and property
+-- tests of each test module, selected, run and reported as
+-- `runtime/src/core/suites.ts` does, with the same human and JSON reports and
+-- exit code. Only a test build loads it; it reads the interpreter's `io` and
+-- `os`.
 local _, ns = ...
 local K = ns.k
 
@@ -60,20 +61,39 @@ local function flatten(prefix, tests, out, skip, only)
   return out
 end
 
--- The message of a defect: an error value without the position Lua adds.
+local CASES = 100
+
+-- The message of a defect: an error value without the position Lua adds,
+-- prefixed as `describeReport` writes a thrown `Error`.
 local function defect(err)
   local text = type(err) == "string" and err or tostring(err)
-  return (gsub(text, "^[^\n]-:%d+: ", "", 1))
+  text = gsub(text, "^[^\n]-:%d+: ", "", 1)
+  text = gsub(text, "\n.*$", "")
+  return "die error " .. text
+end
+
+-- The checks of a pure or property test: the failed assertion's message, or
+-- `nil` when it passed.
+local function checks(t, seed)
+  if t.kind == "pure" then
+    return K.assertion_message(t.body(true))
+  end
+  for i = 0, CASES - 1 do
+    local failed = t.run(K.random(seed + i * 0x9e3779b9), i)
+    if failed ~= nil then
+      return failed
+    end
+  end
+  return nil
 end
 
 -- The result of the test `t`.
-local function result(t)
-  local ok, outcome = pcall(t.body, true)
+local function result(t, seed)
+  local ok, failed = pcall(checks, t, seed)
   if not ok then
-    return { status = "failed", kind = "defect", message = defect(outcome) }
+    return { status = "failed", kind = "defect", message = defect(failed) }
   end
-  local failed = K.assertion_message(outcome)
-  if failed then
+  if failed ~= nil then
     return { status = "failed", kind = "assertion", message = failed }
   end
   return { status = "passed" }
@@ -116,9 +136,11 @@ end
 function K.run(suites, argv)
   local o = options(argv)
   local seed = o.seed
-  if not seed or seed ~= floor(seed) then
+  if not seed or seed ~= floor(seed) or seed == 1 / 0 or seed == -1 / 0 then
     math.randomseed(os.time())
     seed = floor(math.random() * 2 ^ 31)
+  elseif seed == 0 then
+    seed = 0
   end
   local all = {}
   for i = 1, #suites do
@@ -167,7 +189,7 @@ function K.run(suites, argv)
       skipped[#skipped + 1] = { name = t.name, status = "skipped", reason = EFFECT }
     else
       local at = clock()
-      local r = result(t.test)
+      local r = result(t.test, seed)
       r.name = t.name
       results[#results + 1] = r
       if r.status == "failed" then
@@ -187,7 +209,8 @@ function K.run(suites, argv)
     for i = 1, #skipped do
       tests[#tests + 1] = json(skipped[i])
     end
-    local counts = '{"seed":' .. seed .. ',"passed":' .. passed .. ',"failed":' .. failed
+    local seed_text = K.show_number(seed)
+    local counts = '{"seed":' .. seed_text .. ',"passed":' .. passed .. ',"failed":' .. failed
     if #skipped > 0 then
       counts = counts .. ',"skipped":' .. #skipped
     end
@@ -210,7 +233,8 @@ function K.run(suites, argv)
     " \194\183 ", #results + #skipped, " total\n")
   write("  Time   ", dim, floor((clock() - started) * 1000), " ms", reset, "\n")
   if failed > 0 then
-    write("seed: ", seed, " (rerun with --seed ", seed, ")\n")
+    local seed_text = K.show_number(seed)
+    write("seed: ", seed_text, " (rerun with --seed ", seed_text, ")\n")
   end
   return failed > 0 and 1 or 0
 end

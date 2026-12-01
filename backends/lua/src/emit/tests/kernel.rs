@@ -98,6 +98,59 @@ fn an_implemented_binding_takes_every_argument_at_once() {
     assert!(code.contains("K.listGet("), "{code}");
 }
 
+#[test]
+fn generators_and_property_tests_lower_through_the_kernel() {
+    let mut gen_bool = list_get();
+    if let ItemKind::Foreign(f) = &mut gen_bool.kind {
+        f.name = "bool_gen".into();
+        f.binding = Binding::Module {
+            from: "flick:rt".into(),
+            name: "genBool".into(),
+        };
+        f.stages = vec![];
+        f.arity = 0;
+        f.ty = Some(named("Gen"));
+    }
+    let mut gen_fn = list_get();
+    if let ItemKind::Foreign(f) = &mut gen_fn.kind {
+        f.name = "fn_gen".into();
+        f.binding = Binding::Module {
+            from: "flick:rt".into(),
+            name: "genFunction".into(),
+        };
+        f.stages = vec![false];
+        f.dicts = 1;
+        f.arity = 1;
+        f.ty = Some(TypeRef::new(IrType::Fun {
+            param: named("Gen"),
+            stage: Stage::Pure,
+            result: named("Gen"),
+        }));
+    }
+    let dict = flick_ir::Dict::Given("Hash a".into());
+    let fn_call = app(
+        flick_ir::Expr::new(
+            flick_ir::Expr::new(
+                flick_ir::ExprKind::Dicts(Box::new(global("App", "fn_gen")), vec![dict]),
+                sp(0, 1),
+            )
+            .kind,
+            sp(0, 1),
+        ),
+        global("App", "bool_gen"),
+    );
+    let body = flick_ir::Expr::new(
+        flick_ir::ExprKind::Abstract(vec!["Hash a".into()], Box::new(fn_call)),
+        sp(0, 1),
+    );
+    let code = lua(vec![gen_bool, gen_fn, value("mk", body)]);
+    assert!(code.contains("M.bool_gen = K.genBool"), "{code}");
+    assert!(
+        code.contains("K.genFunction(") && code.contains(", M.bool_gen)"),
+        "{code}"
+    );
+}
+
 /// An effect test is the kernel's `testEffect` of its name alone: the runner
 /// reports it skipped, so its task, here an order the kernel does not
 /// compute, is neither generated nor refused.

@@ -398,7 +398,10 @@ representation of the program. Generated code calls `K` for:
   message, a failed `let assert` with the message the compiler gives it and
   the debug rendering of the value, as JS writes them, which a test reports
   as JS does;
-- `Test.test`, `group`, `skip` and `only`.
+- `Test.test`, `property`, `group`, `skip` and `only`, and `Gen.*`
+  (`constant`, `number`, `int`, `bool`, `string`, `list`, `one_of`, `pair`,
+  `function`, `map`), driven by `mulberry32` so `--seed` draws the exact cases
+  and counterexample previews as JS.
 
 A string the host gives, as a result or to a callback, is UTF-8 to the
 host and WTF-8 to Flick: the kernel's `from_host` keeps its UTF-8 and
@@ -412,10 +415,9 @@ body on Lua. On `lua/love`, `flick test` builds the test modules with the
 runner `_flick/lua-kernel/runner.lua`, and runs `_flick/run-tests.lua` on
 Lua 5.1.5 or LuaJIT 2.1, whichever `[tools]` allows (LuaJIT when both are):
 the interpreters stand for LÖVE's Lua, and no WoW client runs tests. Its
-pure tests report as on the other targets. An effect test is reported
+pure and property tests report as on the other targets. An effect test is reported
 skipped, with the reason `an effect test needs the Lua runtime`, and its task
-is neither generated nor checked, until the Lua runtime (#833) runs it;
-property tests are refused. `just kernel-lua` runs the modules of `tests/kernel` and of `tests/language`
+is neither generated nor checked, until the Lua runtime (#833) runs it. `just kernel-lua` runs the modules of `tests/kernel` and of `tests/language`
 that their `lua.txt` lists in both `debug` and `release` profiles on Lua 5.1.5
 and on LuaJIT with the JIT on and off, and requires each test of the JSON
 report to report as on JS, but an effect test, which only that reason may skip;
@@ -448,13 +450,17 @@ The CI `lua-probes` job runs it.
 | `Language.Lists` | pass (12 of 12), the same report as JS |
 | `Language.Mutation` | pass (8 of 8 pure tests), the same report as JS; 3 effect tests skipped |
 | `Language.NumericBoundaries` | pass (10 of 10 pure tests), the same report as JS; 2 effect tests skipped |
+| `Language.OrderedMap` | pass (12 of 12), the same report as JS |
+| `Language.OrderedSet` | pass (7 of 7), the same report as JS |
+| `Language.PriorityQueue` | pass (9 of 9), the same report as JS |
 | `Language.PriorityQueuePaths` | pass (3 of 3), the same report as JS |
+| `Language.Properties` | pass (16 of 16), the same report as JS |
 | `Language.Recursion` | pass (8 of 8), the same report as JS |
 | `Language.Seqs` | pass (12 of 12), the same report as JS |
 | `Language.Show` | pass (19 of 19 pure tests), the same report as JS; 1 effect test skipped |
 | `Language.Strings` | pass (43 of 43), the same report as JS |
 
-Modules in `tests/language/lua.txt` cover every pure `Seq`, `List`, `HashMap`, and `HashSet` suite without stdlib refusals; the remaining commented modules document their exact remaining compiler/runtime blockers (`Ir::Generator` `for` comprehensions and `Test.property`/`Gen.*`).
+Modules in `tests/language/lua.txt` cover every pure `Seq`, `List`, `HashMap`, `HashSet`, `OrderedMap`, `OrderedSet`, `PriorityQueue`, and `Test.property`/`Gen.*` suite without stdlib refusals; the remaining commented modules document their exact remaining compiler/runtime blockers (`Ir::Generator` `for` comprehensions, `Schema.*`, `Chunk.Core.*`, `BigDecimal.*`, `Json.*`/`Codec.*`, and `Duration.*`).
 
 ## Versioned WoW host package (`packages/wow`) and addon packaging
 
